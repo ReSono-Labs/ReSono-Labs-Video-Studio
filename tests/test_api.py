@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+
+from resono_clipper.app import create_app
+from resono_clipper.media import UploadTooLargeError
+from resono_clipper.models import CandidateDecision, ClipCandidate, ScoreDimensions
+from resono_clipper.projects import ProjectStore
+
+from .conftest import project_state, source_info
+
+
+def test_index_serves_the_local_page(settings) -> None:
+    app = create_app(settings=settings, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.get("/")
+
+    assert response.status_code == 200
+    assert "Your video projects" in response.text
+    assert "New video" in response.text
+    assert "Select moments from your original video" in response.text
+    assert "Plan what this video should accomplish" in response.text
+    assert "Choose how your drafts should be made" in response.text
+    assert "Review and finish your video drafts" in response.text
+    assert "Create video drafts" in response.text
+    assert "Refresh projects" not in response.text
+    assert "Project plan" not in response.text
+    assert response.text.count('id="create-narration"') == 1
+    assert 'id="create-all-assisted"' not in response.text
+    assert "These are raw excerpts from your upload." in response.text
+
+
+def test_project_home_lists_safe_local_summaries(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    project = project_state(project_id)
+    project.source.original_name = "Saved walkthrough.mp4"
+    store.save(project)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.get("/api/projects")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {
+            "id": project_id,
+            "source_name": "Saved walkthrough.mp4",
+            "created_at": project.created_at.isoformat().replace("+00:00", "Z"),
+            "updated_at": project.updated_at.isoformat().replace("+00:00", "Z"),
+            "status": "ready",
+            "candidate_count": 0,
+            "kept_candidate_count": 0,
+            "editorial_candidate_count": 0,
+        }
+    ]
+
+
+def test_planning_failure_persists_only_a_safe_provider_category(settings, monkeypatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    store = ProjectStore(settings)
+    project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    store.save(project_state(project_id))
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.post(
+            f"/api/projects/{project_id}/interview",
+            json={"message": "Help me choose an audience."},
+        )
+
+    assert response.status_code == 400
+    failure = store.load(project_id).last_provider_failure
+    assert failure is not None
+    assert failure.operation == "planning"
+    assert failure.category.value == "authentication"
+    assert failure.http_status == 401
+
+
+def test_narration_api_exposes_disclosure_draft_and_approval_actions(settings) -> None:
+    calls: list[tuple[str, object]] = []
+
+    class FakeNarrationService:
+        def disclosure(self, project_id, candidate_id, request):
+            calls.append(("disclosure", request))
+            assert (project_id, candidate_id) == ("abcdef123456", "clip-01")
+            return SimpleNamespace(
+                candidate_id=candidate_id,
+                version_id="clip-01-v1",
+                source_start=10.0,
+                source_end=50.0,
+                duration_seconds=40.0,
+                use_current_research=request.use_current_research,
+                tts_request_budget=8,
+            )
+
+        def begin(self, project_id, candidate_id, request):
+            calls.append(("begin", request))
+            return project_state(project_id), False
+
+        def begin_final_export(self, project_id, candidate_id, draft_id):
+            calls.append(("approve", draft_id))
+            return project_state(project_id), False
+
+        def learning_record(self, project_id, candidate_id, draft_id):
+            calls.append(("learning", draft_id))
+            return {
+                "available": True,
+                "outcome": "accepted_for_render",
+                "initial_prompt": "Use the saved images.",
+                "attempts": [{"plan_attempt": 1, "local_gate_failure": "Beat was too long."}],
+            }
+
+    app = create_app(
+        settings=settings,
+        narration_service=FakeNarrationService(),
+        startup_validator=lambda _settings: None,
+    )
+
+    with TestClient(app) as client:
+        disclosure = client.post(
+            "/api/projects/abcdef123456/candidates/clip-01/editorial/narration/disclosure",
+            json={"voice": "Kore", "delivery_style": "clear_confident", "use_current_research": True},
+        )
+        draft = client.post(
+            "/api/projects/abcdef123456/candidates/clip-01/editorial/narration",
+            json={"voice": "Kore", "delivery_style": "clear_confident"},
+        )
+        approval = client.post(
+            "/api/projects/abcdef123456/candidates/clip-01/editorial/narration/narration-1/approve"
+        )
+        learning = client.get(
+            "/api/projects/abcdef123456/candidates/clip-01/editorial/narration/narration-1/learning"
+        )
+
+    assert disclosure.status_code == 200
+    assert disclosure.json()["version_id"] == "clip-01-v1"
+    assert disclosure.json()["use_current_research"] is True
+    assert disclosure.json()["tts_request_budget"] == 8
+    assert draft.status_code == 202 and draft.json()["id"] == "abcdef123456"
+    assert approval.status_code == 202 and approval.json()["id"] == "abcdef123456"
+    assert learning.status_code == 200 and learning.json()["outcome"] == "accepted_for_render"
+    assert [name for name, _value in calls] == ["disclosure", "begin", "approve", "learning"]
+
+
+def test_project_endpoint_creates_and_loads_project(settings, monkeypatch) -> None:
+    def fake_intake(file_object, _original_name, project_dir, _max_upload_bytes):
+        (project_dir / "source.mp4").write_bytes(file_object.read())
+        return source_info()
+
+    monkeypatch.setattr("resono_clipper.app.intake_video", fake_intake)
+    app = create_app(settings=settings, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        create_response = client.post(
+            "/api/projects",
+            files={"video": ("fixture.mp4", b"fixture bytes", "video/mp4")},
+            data={"description": "Find concise product explanations."},
+        )
+        project = create_response.json()
+        get_response = client.get(f"/api/projects/{project['id']}")
+
+    assert create_response.status_code == 201
+    assert project["request"]["description"] == "Find concise product explanations."
+    assert get_response.status_code == 200
+    assert get_response.json()["source"]["sha256"] == "a" * 64
+
+
+def test_project_endpoint_reports_oversized_upload(settings, monkeypatch) -> None:
+    def fake_intake(*_args, **_kwargs):
+        raise UploadTooLargeError("Video is larger than the local upload limit of 2.0 GiB.")
+
+    monkeypatch.setattr("resono_clipper.app.intake_video", fake_intake)
+    app = create_app(settings=settings, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/projects",
+            files={"video": ("fixture.mp4", b"fixture bytes", "video/mp4")},
+        )
+
+    assert response.status_code == 413
+    assert "upload limit" in response.json()["detail"]
+    assert not list(settings.work_dir.iterdir())
+
+
+def test_local_editorial_api_persists_notes_and_serves_the_source(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    project = project_state(project_id)
+    project.candidates = [
+        ClipCandidate(
+            id="clip-01",
+            coarse_start=10,
+            coarse_end=50,
+            start=10,
+            end=50,
+            title="A complete demonstration",
+            reason="It contains one complete, useful visual idea.",
+            scores=ScoreDimensions(
+                hook=4,
+                self_contained=5,
+                value=4,
+                ending=4,
+                energy=3,
+                visual_interest=4,
+                request_fit=4,
+                overall=4.0,
+            ),
+            decision=CandidateDecision.PENDING,
+            preview_path="previews/clip-01.mp4",
+        )
+    ]
+    store.save(project)
+    (project_dir / "source.mp4").write_bytes(b"source bytes")
+    previews = project_dir / "previews"
+    previews.mkdir(exist_ok=True)
+    (previews / "clip-01.mp4").write_bytes(b"preview bytes")
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        source_response = client.get(f"/media/{project_id}/source")
+        brief_response = client.get(f"/api/projects/{project_id}/editorial/brief")
+        saved_brief = client.patch(
+            f"/api/projects/{project_id}/editorial/brief",
+            json={"audience": "Property buyers", "platforms": ["TikTok"]},
+        )
+        phase_two_without_keep = client.post(f"/api/projects/{project_id}/phase-two")
+        kept = client.patch(
+            f"/api/projects/{project_id}/candidates/clip-01",
+            json={"decision": "keep"},
+        )
+        phase_two = client.post(f"/api/projects/{project_id}/phase-two")
+        shared_direction = client.put(
+            f"/api/projects/{project_id}/editorial/direction",
+            json={
+                "audience": "Shared audience",
+                "narration_enabled": True,
+                "text_enabled": True,
+                "narration_direction": "Use this for every clip.",
+                "text_direction": "",
+                "use_current_research": False,
+            },
+        )
+        direction = client.put(
+            f"/api/projects/{project_id}/candidates/clip-01/editorial/direction",
+            json={
+                "audience": "Estate-sale owners",
+                "narration_enabled": True,
+                "text_enabled": True,
+                "narration_direction": "Keep the explanation direct.",
+                "text_direction": "Highlight the result, not every word.",
+                "use_current_research": False,
+            },
+        )
+        saved_direction = client.get(f"/api/projects/{project_id}/candidates/clip-01/editorial/direction")
+        direction_context = client.get(
+            f"/api/projects/{project_id}/candidates/clip-01/editorial/direction-context"
+        )
+        no_notes_response = client.get(f"/api/projects/{project_id}/candidates/clip-01/editorial/notes")
+        created = client.post(
+            f"/api/projects/{project_id}/candidates/clip-01/editorial/notes",
+            json={
+                "intent": "clarify_hook",
+                "source_time": 15,
+                "candidate_time": 5,
+                "text": "Open with the property reveal.",
+                "ready": True,
+            },
+        )
+        note_id = created.json()["id"]
+        disclosure = client.get(
+            f"/api/projects/{project_id}/candidates/clip-01/editorial/disclosure"
+        )
+        history = client.get(f"/api/projects/{project_id}/candidates/clip-01/editorial/notes")
+        updated = client.patch(
+            f"/api/projects/{project_id}/editorial/notes/{note_id}",
+            json={"ready": False},
+        )
+        deleted = client.delete(f"/api/projects/{project_id}/editorial/notes/{note_id}")
+
+    assert source_response.status_code == 200
+    assert source_response.content == b"source bytes"
+    assert brief_response.status_code == 200
+    assert brief_response.json()["audience"] == ""
+    assert saved_brief.status_code == 200
+    assert saved_brief.json()["platforms"] == ["TikTok"]
+    assert phase_two_without_keep.status_code == 400
+    assert kept.status_code == 202
+    assert phase_two.status_code == 200
+    assert phase_two.json()["editorial"]["selected_candidate_ids"] == ["clip-01"]
+    assert shared_direction.status_code == 200
+    assert shared_direction.json()["audience"] == "Shared audience"
+    assert direction.status_code == 200
+    assert saved_direction.status_code == 200
+    assert saved_direction.json()["audience"] == "Estate-sale owners"
+    assert saved_direction.json()["text_direction"] == "Highlight the result, not every word."
+    assert direction_context.json()["is_override"] is True
+    assert no_notes_response.status_code == 200
+    assert no_notes_response.json()["notes"] == []
+    assert no_notes_response.json()["versions"][0]["id"] == "clip-01-v1"
+    assert created.status_code == 201
+    assert disclosure.status_code == 200
+    assert disclosure.json()["context_kind"] == "candidate"
+    assert disclosure.json()["source_start"] == 10
+    assert disclosure.json()["source_end"] == 50
+    assert history.status_code == 200
+    assert history.json()["notes"][0]["text"] == "Open with the property reveal."
+    assert updated.status_code == 200
+    assert updated.json()["ready"] is False
+    assert deleted.status_code == 204
+    assert store.load(project_id).candidates[0].start == 10

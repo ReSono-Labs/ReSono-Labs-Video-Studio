@@ -1,0 +1,318 @@
+# Acceptance and Definition of Done
+
+## Workflow Simplification Correction
+
+- [ ] A new or saved project can open a locally persisted Gemini planning conversation before clip analysis.
+- [ ] The interview asks one useful question at a time, treats “I don't know” as valid input, and offers outcome-appropriate recommendations without requiring a fixed number of turns.
+- [ ] A natural interview reply succeeds even when its optional structured brief update is missing or invalid; the saved conversation still reaches downstream planning.
+- [ ] Gemini is told that the source is already uploaded for later analysis and receives its safe filename/duration/audio/stage context; it never asks whether footage exists.
+- [ ] An explicitly supplied public URL can be inspected with URL Context and explicitly enabled current-web planning can use Google Search; displayed findings retain dated local citations.
+- [ ] The visible current plan is reconciled after each successful conversation turn or clearly states that the chat was saved without changing the plan.
+- [ ] The local interview transcript and structured brief survive restart; no provider interaction/session ID is stored.
+- [ ] Assisted mode is the default. Advanced controls remain hidden until the user enables them, including when Gemini recommends the switch.
+- [ ] Assisted mode can use a recommended allow-listed built-in voice; Advanced can select only from that allow-list and bounded delivery guidance. No cloning or uploaded voice is accepted.
+- [ ] Clip analysis receives the saved strategy and does not impose a six-candidate quota.
+- [ ] One analysis action runs every unfinished analysis stage in order, persists completed work, shows exact progress, and opens clip review when previews are ready.
+- [ ] A transient browser polling failure is visible and recovers with bounded backoff without duplicate work.
+- [ ] One shared direction can be used for every kept clip, while a user may choose an individual override for one clip.
+- [ ] One `Create drafts` action auto-saves direction and runs kept clips sequentially under the one-operation lock.
+- [ ] The draft queue and each clip's state survive browser refresh/restart in local JSON; browser memory is not the queue's source of truth.
+- [ ] Every kept clip shows its own truthful state and next action. A draft on one clip never labels another clip `Draft ready`.
+- [ ] Reopening a project with drafts lands on the results overview; clicking creation for an already completed clip is not the primary next action.
+- [ ] Precise timing/visual correction controls appear only after the user requests changes on a result.
+- [ ] Normal timed narration makes at most one initial TTS call per beat, reuses cached unchanged beat audio, and stops before exceeding the visible request budget.
+- [ ] A Gemini failure displays and persists only safe operation/model/status/quota/retry detail and never a key, prompt, payload, raw response, or provider reasoning.
+- [ ] The README maps every visible control to its local state change, background work, upload boundary, and next destination.
+
+Passing unit tests alone does not make the project complete. Version 1 is complete only when every required behavior below is demonstrated and recorded in `PROGRESS.md`.
+
+## Public Repository Release Gate
+
+- [ ] No prospective tracked file contains a detected real API key, access token, private key, password, private source filename/hash, local project ID, cloud-project identifier, or machine-specific absolute path.
+- [ ] `.env`, `work/`, `outputs/`, `.venv/`, caches, logs, local agent/editor state, and video/audio artifacts are ignored and absent from the prospective tracked file list.
+- [ ] `.env.example` contains a placeholder only.
+- [ ] `README.md` documents Linux/Python/FFmpeg prerequisites, local setup, test commands, Gemini cost/privacy boundaries, current limitations, and the implemented four-stage flow.
+- [ ] The bundled MediaPipe detector is the only non-code binary and has a third-party attribution record.
+- [ ] No private or unlicensed example media, screenshot, font, transcript, project JSON, or generated artifact is included.
+- [ ] A clean copy excluding ignored files passes Python compilation, JavaScript syntax validation, and the complete automated test suite without reading the current `.env`, `.venv`, `work/`, or `outputs/`.
+- [ ] The exact prospective first-commit file list is recorded and reviewed.
+- [ ] Preparation completes with no file staged, committed, pushed, or connected to a remote; any later initial publication uses only the separately user-authorized, re-audited file set.
+- [ ] `LICENSE` contains the user-selected standard PolyForm Noncommercial License 1.0.0, and public documentation accurately describes the project as source-available with commercial use restricted.
+- [ ] The initial GitHub commit contains no `.env`, private runtime data, credential-shaped value, or machine-specific identifier; its remote and pushed commit match the user's supplied destination.
+
+## Mandatory AI Workflow Gate
+
+The product fails acceptance if it only ingests or mechanically splits a video. Before it can be called an AI-assisted video-production tool, one real source must complete this chain:
+
+1. Local word-timestamp transcription when speech exists, or an explicit valid visual-only state when it does not
+2. Gemini analysis of the source analysis copy, available transcript or visual-only notice, and user request
+3. Structured, video-specific candidate moments with reasons and score dimensions
+4. Local correction to real word/sentence boundaries when words exist, or validation of source-specific visual timestamps when they do not
+5. Reviewable vertical previews made from those candidates
+
+The acceptance record must show that candidate choices came from the actual source and request. Fixed timestamps, static fixture candidates, or a generic transcript splitter do not satisfy this gate.
+
+Implementation may use fake Gemini candidates to build and test later deterministic stages only when a user-approved external-test deferral is recorded in `PROGRESS.md`. This does not satisfy this gate: before acceptance, the actual source, its real transcript, the user request, Gemini selection, local boundary correction, and rendered previews must complete as one chain.
+
+## Product Definition of Done
+
+- [ ] The application starts locally through `run.sh`.
+- [ ] The server binds to `127.0.0.1` by default.
+- [ ] One simple browser page supports the complete primary user story.
+- [ ] The initial browser view makes `New video` and reopening one saved local project clear, without adding search, filters, bulk actions, a dashboard, or project-management features.
+- [ ] A valid six-minute source can be ingested without changing the original.
+- [ ] Clicking Generate clearly communicates the Gemini upload.
+- [ ] Only the reduced analysis proxy is uploaded, and remote deletion is requested after success or failure.
+- [ ] Local transcription produces validated word timestamps when speech exists, or a valid empty visual-only transcript state when it does not.
+- [ ] Gemini returns structured candidates or an honest insufficient-material result.
+- [ ] Final boundaries align with local word timings when available; visual-only candidates retain validated Gemini source timestamps.
+- [ ] Every candidate has explainable score dimensions.
+- [ ] Every candidate has a playable 540×960 preview.
+- [ ] Unsafe tracking uses the blurred-fit fallback.
+- [ ] Captions are readable and substantially synchronized when spoken words exist; silent outputs do not invent spoken captions.
+- [ ] The user can Keep, Reject, and adjust boundaries.
+- [ ] Phase 1 shows one candidate at a time; review, timing adjustment, source export, and Phase 2 controls are not presented as one competing control pile.
+- [ ] Continuing to Phase 2 requires at least one kept candidate, creates only local editorial records, and does not upload media, invoke Gemini, or render a revision.
+- [ ] Phase 2 lets the user save an explicit timing/on-screen-text/existing-audio/free-text request before any separate Generate Improved Preview action is available.
+- [ ] Only kept candidates are rendered at 1080×1920.
+- [ ] Approved outputs are valid H.264 MP4 files with AAC audio when the source has audio, and no invented audio otherwise.
+- [ ] Source SHA-256 remains unchanged.
+- [ ] Failures preserve completed work and expose Retry.
+- [ ] Restarting the server can resume a known project.
+- [ ] Automated tests pass.
+- [ ] A real source produces at least one user-approved publishable clip.
+- [ ] After Phase One acceptance and user approval to enter Phase Two, the same page can show the original and selected candidate/revision together with source-time mapping.
+- [ ] Timestamped editorial notes persist locally, survive restart, and never trigger an AI call or render merely when saved.
+- [ ] An explicit Resolve Issues request uploads only the candidate proxy or smallest documented source-context proxy, records a versioned local revision plan, and retains the original/source unchanged.
+- [ ] Gemini’s editorial response is strictly validated before FFmpeg runs; an invalid, unsupported, ungrounded, or non-contiguous plan fails safely.
+- [ ] A visual-only/no-audio source receives no fabricated spoken captions or replacement source audio during editorial revision. It may receive a separately approved, source-grounded Gemini narration draft with a displayed exact script and local WAV artifact.
+- [ ] An approved editorial version can produce a source-supported overlay/audio treatment and optional destination-specific drafts; current research is cited and dated when explicitly requested.
+- [ ] A user-triggered narration draft has source evidence, a valid narration-length budget, a natural TTS audio preview, and a separate narrated video preview. Its final export requires explicit approval.
+- [ ] Gemini may use Google Search only when the user enabled current research; displayed current-web claims have a saved citation and date.
+- [ ] The agent loop can call only its documented typed local tools. It cannot issue raw shell commands, browse arbitrary local files, control the desktop, or publish.
+- [ ] No social login, scheduling, publication, platform analytics ingestion, unbounded MCP control surface, or view/virality guarantee exists.
+- [ ] The final scope audit finds no implemented non-goal.
+
+## Required Automated Coverage
+
+### State and Safety
+
+- Valid and invalid project JSON
+- Atomic state replacement
+- Generated IDs and safe project paths
+- Path-traversal rejection
+- Upload-size rejection
+- Secret omission from JSON and logs
+- Single-operation lock and HTTP 409 conflict
+- Stale active state becomes retryable after server restart
+- Safe project-home summaries include no source paths, hashes, secrets, raw prompts, transcripts, or cross-project analytics, and are sorted by last local activity
+
+### Media Intake
+
+- Valid supported fixture
+- Unreadable file
+- File with no video stream
+- File with no audio stream completes as a valid visual-only project
+- Source shorter than one minute
+- Source longer than 30 minutes
+- Source hash unchanged
+- ffprobe timeout/failure
+
+### Transcription
+
+- Monotonic words accepted
+- Out-of-order or out-of-bounds words rejected
+- Completed transcript skipped on retry
+- No-audio and no-usable-speech sources persist an empty visual-only transcript instead of failing
+- Failure leaves source and completed stages intact
+
+### Selection and Boundaries
+
+- Valid structured AI response
+- Missing and extra unsafe fields rejected
+- Score outside 0–5 rejected
+- Times outside duration clamped or rejected as specified
+- Start and end snap to word boundaries when words exist; visual-only candidates retain validated source timestamps
+- Punctuation and silence preference
+- 20–60 second AI candidate enforcement
+- More-than-60% overlap deduplication
+- Overall score computed locally
+- Zero-candidate result with explanation
+
+### Framing and Captions
+
+- Dominant-face case chooses tracked crop
+- Multiple/no/uncertain face case chooses fit blur
+- Crop stays inside source bounds
+- Tracking resets at scene cut
+- Safe-zone movement suppresses small jitter
+- Caption phrase break at punctuation
+- Caption phrase break at pause
+- Caption length and two-line constraint
+- ASS escaping for punctuation and brace-like input
+
+### Rendering and Review
+
+- FFmpeg is invoked without a shell
+- Preview is 540×960
+- Full output is 1080×1920
+- Output contains H.264 video and AAC audio when source audio exists; no-audio sources render without an audio stream
+- Rejected and pending candidates are not fully rendered
+- Boundary edit invalidates only the affected preview
+- Existing export is not overwritten
+- Invalid partial export is not published as complete
+- Source hash verified after export
+- An explicit visual-review action makes one Gemini screenshot critique only; it cannot trigger a revision, TTS call, local render, export, or automatic retry.
+
+### Editorial Ledger and Human Review (Phases 7–8)
+
+- Editorial brief, notes, revision versions, research records, and provider-usage fields validate strictly and write atomically
+- A ledger version references the current source hash, candidate, parent version, and safe local artifact paths
+- Candidate-relative and original-source note times map correctly and reject out-of-range values
+- Notes persist across restart, can be edited/deleted, and retain historical parent-version context
+- Saving, editing, deleting, or navigating notes makes no Gemini call, render call, or web-research call
+- Resolve Issues is unavailable without one or more explicitly ready notes
+- Original and candidate players resolve only allowlisted local media paths
+- Prior previews and version records remain available after a later revision
+
+### Editorial Gemini Plan and Rendering (Phase 9)
+
+- Interior notes choose a candidate proxy; boundary-expansion notes choose only the documented 5-second-margin, clamped original-context proxy and reject requests above 120 seconds
+- Gemini upload disclosure identifies the exact bounded context, and the remote file deletion path runs after success and failure
+- Editorial response rejects missing/extra fields, wrong source hash/candidate/version, out-of-context bounds, non-contiguous cuts, and durations outside 20–60 seconds
+- Every altered boundary and overlay has valid source evidence
+- Unsupported synthetic voice, music, B-roll, arbitrary effects, tool execution, publication, and command text are rejected before rendering
+- Visual-only sources reject spoken caption requests; no-audio sources reject existing-audio cleanup or output audio mapping
+- A revision preview is versioned and does not overwrite its parent; the original source hash remains unchanged
+- `needs_user_clarification` records a useful state without rendering a speculative edit
+
+### Distribution Package and Grounded Research (Phase 11)
+
+- Social-package generation is unavailable until the user approves an editorial version
+- Research remains off unless the saved brief explicitly enables it and the user explicitly triggers the request
+- Grounded research records request date, returned source titles/URLs/citations, and query metadata when supplied
+- Local clip claims require transcript/visual evidence; current external claims require saved citations
+- Post drafts are editable/copyable but produce no platform credential, publish, scheduling, analytics, or recurring task request
+- Provider usage is recorded only from returned exact metadata; absent metadata is represented as absent, not estimated
+
+## Required Manual Fixture Review
+
+Use short synthetic or licensed fixtures for:
+
+1. One centered talking head with modest movement
+2. Two visible people
+3. No reliably detected face
+4. At least one hard scene cut
+5. Speech containing pauses and punctuation
+6. A silent or no-audio visual recording
+
+Verify:
+
+- No obvious crop jitter
+- No face is accidentally cut off
+- Scene cuts do not drag the old crop target into the new scene
+- Uncertain scenes use the safe fallback
+- Captions fit and remain readable when speech exists
+- Spoken words and captions are substantially synchronized when speech exists
+- A silent source receives no invented captions or source-audio replacement; any narration is an explicitly approved, displayed-script TTS layer
+
+## Real Six-Minute Acceptance Run
+
+Record in `PROGRESS.md`:
+
+- Source filename and SHA-256
+- Duration and source dimensions
+- Whisper model and runtime, or a recorded visual-only result when no usable speech exists
+- Gemini model identifier and request time
+- Number of returned, validated, and deduplicated candidates
+- Candidate start/end values before and after correction
+- Candidate score breakdowns
+- Framing mode for each candidate
+- Preview and export validation results
+- User Keep/Reject decisions
+- Any boundary adjustment
+- Final source SHA-256 comparison
+
+## Editorial Acceptance Run
+
+Run this only after the Phase One real-source acceptance gate and an explicit user decision to enter editorial review. Record in `PROGRESS.md`:
+
+- Selected original candidate ID, parent version, source hash, and Phase One start/end boundaries
+- Editorial brief choices, including whether grounded research was enabled
+- Every user note’s source/candidate timestamp, intent, readiness, and concise content (without secrets)
+- Which bounded proxy was used, its source-time interval, and why that interval—not the full source—was needed
+- Gemini model identifier, request time, returned exact usage metadata if present, and remote-file deletion result
+- Validated editorial action, source start/end, evidence, overlay/caption/audio policy, and any clarification request
+- Versioned preview/output paths, ffprobe validation, and source hash comparison
+- User approve/reject/return-to-review decision for each version
+- For every narration draft: exact script, voice/delivery selection, evidence, research citations when used, WAV path/duration, narrated-preview path, TTS model identifier, returned usage if any, and user approval/rejection
+- If research was requested: saved date, citations/URLs, source-supported post drafts, and noted limitations
+- Server-restart result proving the local source plus ledger rebuilds the revision context without remote Gemini state
+
+Manual review must verify:
+
+- [ ] Original and candidate/revision source times agree at each saved note
+- [ ] The changed start/end follows the submitted notes and preserves one coherent, contiguous idea
+- [ ] The new preview is visibly distinct as the new version and does not overwrite the parent
+- [ ] Captions remain verbatim and synchronized when speech exists
+- [ ] Visual-only overlays state only source-supported visible facts and are not presented as speech
+- [ ] Existing audio is clearer/normalized when requested and has no synthesized replacement; an approved narration is clearly a separate TTS layer and is not presented as original speech
+- [ ] The narration script is visible, source-grounded, natural in delivery, fits within the clip, and does not clip or overwhelm the source bed
+- [ ] The final file plays correctly and the source remains unchanged
+- [ ] Post drafts are factual, manually usable, correctly dated/cited when research was enabled, and make no reach promise
+
+The video itself, API key, and sensitive transcript content must not be committed.
+
+## Manual Quality Gate for Each Approved Clip
+
+- [ ] Opening is intelligible without the previous source segment, or visually understandable for a silent source
+- [ ] Clip contains one complete idea or payoff
+- [ ] Ending is natural and not mid-thought
+- [ ] No word is cut at either boundary when spoken words exist
+- [ ] Framing protects the important subject or source composition
+- [ ] Camera movement is smooth enough not to distract
+- [ ] Captions match the spoken content when captions exist
+- [ ] Captions stay inside the safe area when captions exist
+- [ ] Audio is clear and not clipping when source audio exists
+- [ ] Output plays from beginning to end
+
+## Failure Scenarios
+
+Demonstrate useful behavior for:
+
+- Missing `GEMINI_API_KEY`
+- Gemini network error
+- Malformed Gemini response
+- Gemini remote-file deletion attempted after success and failure
+- Remote deletion failure produces a visible warning without losing the valid analysis
+- FFmpeg failure
+- Corrupt source file
+- Server restart after transcription
+- Boundary edit followed by preview failure
+- Rendering requested with no kept candidates
+- Narration plan that exceeds the safe word/duration budget
+- Gemini TTS error or unusable returned audio
+- Narrated preview render failure
+- Attempt to create a narration final without user approval
+
+A useful failure:
+
+- identifies the failed stage,
+- does not claim success,
+- keeps earlier completed work,
+- does not damage the source,
+- and offers Retry when retry is valid.
+
+## Final No-Drift Audit
+
+Before requesting user acceptance:
+
+1. Read `SCOPE.md` completely.
+2. Compare every top-level file and direct dependency with an in-scope requirement.
+3. Search for databases, queues, frontend frameworks, remote hosting, publishing, analytics, unbounded MCP access, B-roll, music, voice cloning, and other explicit non-goals.
+4. Remove unrequired implementation only when it was created by this build and removal is safe; otherwise report it.
+5. Confirm every phase Context Recheck exists in `PROGRESS.md`.
+6. Reread `EDITORIAL_PHASE_TWO.md` and compare every implemented editorial, audio, overlay, research, and revision behavior against it.
+7. Confirm documents describe the actual delivered behavior.
+
+Any unexplained feature or dependency fails acceptance.

@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ReSono Labs Video Studio</title>
+    <link rel="stylesheet" href="/assets/styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="app-header">
+        <a class="brand" href="/" aria-label="ReSono Labs Video Studio home">
+          <span class="brand-mark" aria-hidden="true">R</span>
+          <span><strong>ReSono Labs</strong><small>Video Studio</small></span>
+        </a>
+        <p class="header-status"><span class="status-dot"></span> Local video studio</p>
+      </header>
+
+      <main class="app-main">
+        <section id="home-view" class="home-view" aria-labelledby="home-heading">
+          <div class="home-hero">
+            <p class="eyebrow">ReSono Labs</p>
+            <h1 id="home-heading">Turn the videos you have into the videos you need.</h1>
+            <p class="lede">Start a new video, or pick up a saved project exactly where you left it.</p>
+            <div class="hero-actions">
+              <button id="show-new-project" class="button-primary button-large" type="button">New video</button>
+            </div>
+            <div id="home-status-panel" class="feedback hidden" aria-live="polite"><p id="home-status-message"></p></div>
+          </div>
+
+          <section id="start-panel" class="surface-card upload-card hidden" aria-labelledby="start-heading">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">New project</p>
+                <h2 id="start-heading">Choose a video to work with</h2>
+              </div>
+              <button id="cancel-new-project" class="button-ghost button-small" type="button">Cancel</button>
+            </div>
+            <p class="muted-copy">You can use videos from one to thirty minutes. Nothing leaves this computer until you choose to analyze it.</p>
+            <form id="project-form" class="form-stack">
+              <label class="file-field" for="video">
+                <span>Video file</span>
+                <input id="video" name="video" type="file" accept=".mp4,.mov,.mkv,video/mp4,video/quicktime,video/x-matroska" required>
+              </label>
+              <p id="file-name" class="field-help">No file selected yet.</p>
+              <label class="field" for="description">
+                <span>What should this video help you achieve? <em>Optional</em></span>
+                <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="Example: Show estate-sale businesses how quickly they can catalog items."></textarea>
+              </label>
+              <button id="prepare-button" class="button-primary" type="submit">Prepare this video</button>
+            </form>
+          </section>
+
+          <section class="project-library" aria-labelledby="projects-heading">
+            <div class="card-heading">
+              <div>
+                <p class="eyebrow">Saved locally</p>
+                <h2 id="projects-heading">Your video projects</h2>
+              </div>
+              <span id="project-count" class="status-badge status-badge-muted">Loading</span>
+            </div>
+            <div id="project-list" class="project-list" aria-live="polite"></div>
+          </section>
+        </section>
+
+        <section id="workspace" class="workspace hidden" aria-live="polite">
+          <div class="workspace-topline">
+            <button id="back-to-projects" class="button-ghost button-small" type="button">← All projects</button>
+          </div>
+
+          <header class="workspace-hero">
+            <div>
+              <h1 id="project-name"></h1>
+              <p id="project-subtitle" class="muted-copy">Your source stays local. You decide when AI is used.</p>
+            </div>
+            <div id="project-state" class="operation-state" role="status"></div>
+          </header>
+
+          <nav id="workflow-steps" class="workflow-steps" aria-label="Video workflow">
+            <button id="step-plan" class="workflow-step" type="button"><span>1</span>Plan</button>
+            <button id="step-review" class="workflow-step" type="button"><span>2</span>Select moments</button>
+            <button id="step-create" class="workflow-step" type="button"><span>3</span>Create drafts</button>
+            <button id="step-results" class="workflow-step" type="button"><span>4</span>Review &amp; export</button>
+          </nav>
+
+          <section id="status-panel" class="feedback hidden" aria-live="polite"><p id="status-message"></p></section>
+
+          <section id="plan-view" class="plan-view hidden" aria-labelledby="plan-heading">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Step 1 of 4</p>
+                <h2 id="plan-heading">Plan what this video should accomplish</h2>
+                <p class="muted-copy">Gemini asks only what will improve the result. Say “I don't know” and it will recommend a direction.</p>
+              </div>
+            </div>
+            <div class="plan-grid">
+              <section class="surface-card interview-card">
+                <div id="interview-messages" class="interview-messages" aria-live="polite"></div>
+                <form id="interview-form" class="chat-compose">
+                  <label class="field" for="interview-message"><span>Your answer or question</span><textarea id="interview-message" rows="3" maxlength="4000" placeholder="Tell Gemini what you know—or say “I don't know.”"></textarea></label>
+                  <label class="check-row"><input id="planning-research" type="checkbox"> <span>Use current web research for this answer</span></label>
+                  <p class="field-help">If you include a public website, Gemini can inspect it for this planning turn. Research sources are saved with this project.</p>
+                  <button id="send-interview" class="button-secondary" type="submit">Send</button>
+                </form>
+              </section>
+              <aside class="surface-card brief-card">
+                <p class="eyebrow">Current plan</p>
+                <div class="plan-next-action">
+                  <span id="plan-status" class="status-badge status-badge-muted">Planning is optional</span>
+                  <button id="analysis-button" class="button-primary" type="button">Analyze source video</button>
+                  <button id="open-source-moments" class="button-primary hidden" type="button">Continue to source selections</button>
+                </div>
+                <div id="strategy-brief" class="strategy-brief"></div>
+                <div id="planning-sources" class="planning-sources"></div>
+                <p id="analysis-explainer" class="privacy-note"></p>
+                <button id="presentation-mode" class="button-ghost button-small advanced-toggle" type="button">Show advanced controls</button>
+              </aside>
+            </div>
+          </section>
+
+          <section id="review-view" class="review-view hidden" aria-labelledby="review-heading">
+            <div class="section-heading">
+              <div>
+                <p class="eyebrow">Step 2 of 4</p>
+                <h2 id="review-heading">Select moments from your original video</h2>
+                <p class="muted-copy">These are raw excerpts from your upload. Narration and added text come after you choose which moments to use.</p>
+              </div>
+              <p id="review-counter" class="status-badge status-badge-info"></p>
+            </div>
+            <article id="review-card" class="clip-review-card"></article>
+            <div class="pager">
+              <button id="previous-clip" class="button-ghost" type="button">Previous moment</button>
+              <button id="next-clip" class="button-ghost" type="button">Next moment</button>
+            </div>
+            <section id="review-summary" class="review-summary"></section>
+          </section>
+
+          <section id="phase-two-view" class="creative-workspace hidden">
+            <section id="create-view" class="workflow-stage hidden" aria-labelledby="creative-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">Step 3 of 4</p>
+                  <h2 id="creative-heading">Choose how your drafts should be made</h2>
+                  <p id="creation-plan-summary" class="muted-copy">Your saved plan supplies the starting direction.</p>
+                </div>
+                <button id="back-to-review" class="button-ghost" type="button">← Back to source selections</button>
+              </div>
+
+            <div class="clip-switcher-wrap advanced-only">
+              <label class="field" for="phase-two-candidate"><span>Customize one selected moment</span><select id="phase-two-candidate"></select></label>
+            </div>
+
+            <div class="creative-grid setup-source-reference">
+              <section class="surface-card preview-panel advanced-only" aria-labelledby="preview-heading">
+                <div class="card-heading compact">
+                  <div><p class="eyebrow">Raw source excerpt</p><h3 id="preview-heading">Selected source moment</h3></div>
+                  <span id="clip-range" class="status-badge status-badge-muted"></span>
+                </div>
+                <video id="phase-two-player" class="primary-video" controls preload="metadata"></video>
+                <details class="original-reference">
+                  <summary>Compare with the complete original video</summary>
+                  <p class="field-help">Use this only when you need a different beginning or ending.</p>
+                  <video id="original-player" controls preload="metadata"></video>
+                </details>
+              </section>
+
+              <section class="surface-card direction-panel" aria-labelledby="direction-heading">
+                <div class="card-heading compact">
+                  <div><p class="eyebrow">Applies to every selected moment</p><h3 id="direction-heading">What should these video drafts do?</h3></div>
+                  <span id="direction-status" class="status-badge status-badge-muted">Not saved</span>
+                </div>
+                <form id="creative-direction-form" class="form-stack">
+                  <label class="field" for="creative-audience">
+                    <span>Who is this for?</span>
+                    <input id="creative-audience" maxlength="500" placeholder="Example: estate-sale business owners">
+                  </label>
+                  <div class="direction-choice-grid">
+                    <label class="direction-choice"><input id="enable-narration" type="checkbox" checked><span><strong>Add narration</strong><small>Let Gemini write a natural voice that follows the screen.</small></span></label>
+                    <label class="direction-choice"><input id="enable-text" type="checkbox" checked><span><strong>Add on-screen text</strong><small>Let Gemini choose clean, useful text and when it appears.</small></span></label>
+                  </div>
+                  <label id="narration-direction-field" class="field advanced-only" for="narration-direction">
+                    <span>What should the narration emphasize? <em>Optional</em></span>
+                    <textarea id="narration-direction" rows="3" maxlength="500" placeholder="Example: Be confident and practical. Explain why this saves time without sounding salesy."></textarea>
+                  </label>
+                  <label id="text-direction-field" class="field advanced-only" for="text-direction">
+                    <span>How should the on-screen text help? <em>Optional</em></span>
+                    <textarea id="text-direction" rows="3" maxlength="500" placeholder="Example: Keep it clean and high-end. Highlight the strongest result; do not cover the app interface."></textarea>
+                  </label>
+                  <details class="voice-options advanced-only">
+                    <summary>Voice and research options</summary>
+                    <div class="options-grid">
+                      <label class="field" for="narration-voice"><span>Voice</span><select id="narration-voice"><option value="Kore">Clear and confident</option><option value="Aoede">Warm and conversational</option><option value="Charon">Energetic and direct</option></select></label>
+                      <label class="field" for="narration-style"><span>Delivery</span><select id="narration-style"><option value="clear_confident">Clear and confident</option><option value="warm_conversational">Warm and conversational</option><option value="energetic_expert">Energetic expert</option></select></label>
+                    </div>
+                    <label class="check-row"><input id="narration-research" type="checkbox"><span>Use current web research for audience and hook guidance</span></label>
+                  </details>
+                  <label class="check-row advanced-only"><input id="individual-direction" type="checkbox"><span>Use these settings only for this selected moment</span></label>
+                  <div class="direction-actions">
+                    <button id="create-narration" class="button-primary" type="submit">Create video drafts</button>
+                  </div>
+                </form>
+                <p id="narration-disclosure" class="privacy-note">Your direction saves automatically. Drafts run one at a time; Gemini sees only labeled screenshots from each selected source moment, and local tools render the result.</p>
+              </section>
+            </div>
+            </section>
+
+            <section id="results-view" class="workflow-stage hidden" aria-labelledby="results-heading">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">Step 4 of 4</p>
+                  <h2 id="results-heading">Review and finish your video drafts</h2>
+                  <p class="muted-copy">Every selected moment has its own status. Open a generated draft to review, revise, approve, or download it.</p>
+                </div>
+                <button id="back-to-create" class="button-ghost" type="button">← Back to draft setup</button>
+              </div>
+              <section class="surface-card results-overview">
+                <div id="project-results" class="project-results"></div>
+              </section>
+            </section>
+
+            <section id="draft-detail-view" class="workflow-stage hidden" aria-labelledby="draft-detail-title">
+              <div class="section-heading">
+                <div>
+                  <p class="eyebrow">Generated draft</p>
+                  <h2 id="draft-detail-title">Review this generated draft</h2>
+                  <p class="muted-copy">This is the AI-treated video—not the raw source excerpt.</p>
+                </div>
+                <button id="back-to-results" class="button-ghost" type="button">← Back to all drafts</button>
+              </div>
+
+              <section id="narration-panel" class="draft-results" aria-label="Generated draft">
+                <div id="narration-result"></div>
+              </section>
+
+              <details id="fine-tune-panel" class="fine-tune-panel hidden">
+                <summary>Request precise changes to this generated draft</summary>
+                <div class="fine-tune-content">
+                  <p id="phase-two-anchor" class="field-help">This change applies to the whole draft. Mark a moment only when timing matters.</p>
+                  <div class="note-actions">
+                    <button id="mark-phase-two-moment" class="button-ghost button-small" type="button">Mark a moment in this draft</button>
+                    <button id="mark-original-moment" class="button-ghost button-small" type="button">Mark a moment in the original</button>
+                  </div>
+                  <form id="phase-two-note-form" class="form-stack">
+                    <label class="field" for="phase-two-intent"><span>What should change?</span><select id="phase-two-intent"><option value="clarify_hook">Make the opening stronger</option><option value="caption_or_overlay">Add or improve on-screen text</option><option value="audio_cleanup">Clean up the existing sound</option><option value="start_earlier">Start earlier</option><option value="start_later">Start later</option><option value="end_earlier">End earlier</option><option value="end_later">End later</option><option value="remove_second_half">Remove the second half</option><option value="other">Something else</option></select></label>
+                    <label class="field" for="phase-two-text"><span>Explain what you want</span><textarea id="phase-two-text" rows="3" maxlength="1000" placeholder="Example: Start two seconds earlier so viewers see the item before the result."></textarea></label>
+                    <button id="save-phase-two-request" class="button-secondary" type="submit">Save this change</button>
+                  </form>
+                  <div id="phase-two-notes" class="saved-requests"></div>
+                  <section id="resolution-panel" class="visual-only-action">
+                    <h3>Create a revised visual draft</h3>
+                    <p id="resolution-disclosure" class="field-help">Save a precise change first. This route does not create new AI narration.</p>
+                    <button id="generate-improved-preview" class="button-secondary" type="button" disabled>Create revised visual draft</button>
+                    <div id="revision-result" class="revision-result"></div>
+                  </section>
+                </div>
+              </details>
+            </section>
+          </section>
+        </section>
+      </main>
+    </div>
+    <script src="/assets/app.js" defer></script>
+  </body>
+</html>
