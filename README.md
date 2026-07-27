@@ -1,5 +1,7 @@
 # ReSono Labs Video Studio
 
+![ReSono Labs Video Studio home screen](docs/images/resono-labs-video-studio-home.png)
+
 ReSono Labs Video Studio is a local video workflow for two kinds of users:
 
 - someone who knows the business goal but wants the AI to make the creative decisions; and

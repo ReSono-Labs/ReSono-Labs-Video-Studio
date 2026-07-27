@@ -1,8 +1,32 @@
 # Progress
 
+## 2026-07-27 — Public README application snapshot
+
+Status: Captured and validated for the public README.
+
+User request: add at least one real application snapshot to the README.
+
+Implemented:
+
+- [x] Captured the actual running `ReSono Labs Video Studio` home page at 1440×560.
+- [x] Cropped the capture above the saved-project library so no private project name, source filename, status, video, transcript, or generated artifact is visible.
+- [x] Added `docs/images/resono-labs-video-studio-home.png` and displayed it directly below the README title.
+- [x] Visually inspected the final PNG; it contains only the branded header, local status, product message, and `New video` action.
+- [x] Scanned PNG strings/metadata for Gemini-key text, private source filenames, cloud-project identifiers, and workstation paths; no match.
+- [x] Validated the README image path and all other local Markdown links.
+
+Evidence:
+
+- PNG: 1440×560 RGB, 64,880 bytes.
+- SHA-256: `3dcac3a3c9b98169ce6cf4f8b3a09925cc49d13fcc92a05114cc09a42036e346`.
+- Application code did not change; the immediately preceding full suite remains **89 passed** with Python and JavaScript syntax checks passing.
+- GitHub repository visibility was verified as `PUBLIC`, with `main` as its default branch.
+
+Result: The public README now shows the real product without exposing any local project or credential data.
+
 ## 2026-07-27 — Initial GitHub publication authorization
 
-Status: Prepublication audit complete — the exact public tree is approved for the user-supplied remote; commit and push are the remaining actions.
+Status: Complete — the audited initial commit was pushed to the user-supplied remote and independently verified.
 
 User authorization: “make sure its clean and my api key doesnt go up” followed by the exact SSH destination `git@github.com:ReSono-Labs/ReSono-Labs-Video-Studio.git`.
 
@@ -22,7 +46,16 @@ Prepublication evidence:
 - [x] The machine Git configuration contained a personal email, so the authenticated GitHub account's no-reply commit identity was selected to avoid publishing that email.
 - [x] Before this publication step, Git still had no staged file, commit, configured remote, or push.
 
-Publication must use the reviewed `main` branch and exact supplied SSH URL. Post-push commit/ref verification will be recorded after the remote operation.
+Post-publication evidence:
+
+- [x] Created root commit `4779f5104c144ae10983089da7bbefab04c21a8c` (`Initial public release`) from the audited 57-file tree.
+- [x] Configured only `git@github.com:ReSono-Labs/ReSono-Labs-Video-Studio.git`.
+- [x] Pushed local `main` to `origin/main` and set the upstream.
+- [x] `git ls-remote origin refs/heads/main` returned the exact local commit hash.
+- [x] The committed-tree credential scan found no match; `.env` is absent from the tree and remains locally ignored.
+- [x] GitHub reports <https://github.com/ReSono-Labs/ReSono-Labs-Video-Studio> as `PUBLIC` with `main` as its default branch.
+
+Result: The initial public source tree is live at the approved GitHub destination. The local API key, runtime projects, media, outputs, caches, and personal commit email were not published.
 
 ## 2026-07-27 — ReSono Labs Video Studio product-label correction
 
