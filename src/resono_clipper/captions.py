@@ -229,8 +229,10 @@ def _timed_caption_phrases(caption: TimedNarrationCaption) -> list[tuple[float, 
     matched = _find_contiguous_words(words, expected_tokens)
     if matched:
         return _caption_events(caption, requested, matched[0].start, matched[-1].end, matched)
-    fallback = _script_position_timing(caption, expected_tokens)
-    return _caption_events(caption, requested, fallback[0], fallback[1], ()) if fallback is not None else []
+    # Without a locally validated word match, the only truthful timing is the
+    # measured speech interval itself. Keep the requested phrase as one unit;
+    # never invent per-word timestamps by evenly dividing the interval.
+    return _caption_events(caption, requested, caption.start, caption.end, ())
 
 
 def _caption_events(
@@ -247,12 +249,7 @@ def _caption_events(
     if caption.mode is CaptionMode.WORD_SEQUENCE:
         if matched_words:
             return [(word.start, word.end, word.text.strip()) for word in matched_words]
-        tokens = text.split()
-        duration = phrase_end - phrase_start
-        return [
-            (phrase_start + duration * index / len(tokens), phrase_start + duration * (index + 1) / len(tokens), token)
-            for index, token in enumerate(tokens)
-        ]
+        return [(phrase_start, phrase_end, text)]
     return [(phrase_start, phrase_end, text)]
 
 
@@ -290,23 +287,6 @@ def _find_contiguous_words(words: list[TranscriptWord], expected_tokens: list[st
         if observed[index : index + len(expected_tokens)] == expected_tokens:
             return words[index : index + len(expected_tokens)]
     return []
-
-
-def _script_position_timing(caption: TimedNarrationCaption, expected_tokens: list[str]) -> tuple[float, float] | None:
-    """Deterministically time a requested phrase when local ASR is unavailable."""
-
-    if not caption.spoken_text or not expected_tokens:
-        return None
-    spoken_tokens = _caption_tokens(caption.spoken_text)
-    if not spoken_tokens or len(expected_tokens) > len(spoken_tokens):
-        return None
-    for index in range(len(spoken_tokens) - len(expected_tokens) + 1):
-        if spoken_tokens[index : index + len(expected_tokens)] == expected_tokens:
-            duration = caption.end - caption.start
-            start = caption.start + duration * index / len(spoken_tokens)
-            end = caption.start + duration * (index + len(expected_tokens)) / len(spoken_tokens)
-            return start, end
-    return None
 
 
 def _active_word_text(words: tuple[TranscriptWord, ...], active_index: int) -> str:

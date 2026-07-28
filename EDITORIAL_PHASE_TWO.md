@@ -42,7 +42,7 @@ Gemini is not given the computer or a video-editor shell. It cannot locally invo
 
 Gemini File API files are automatically deleted after 48 hours, and this project already requests immediate deletion. They cannot be the durable memory for revisions. The durable record is local JSON plus the original source hash. [Gemini Files API](https://ai.google.dev/gemini-api/docs/files)
 
-For a change inside the candidate, upload a reduced candidate proxy only. For a requested earlier/later boundary, create a new bounded context proxy from the original around the requested change. Do not re-upload the whole original by default. A rerun weeks later reconstructs that context locally from source timecodes, the source hash, current candidate version, and the saved notes.
+For a change inside the candidate, upload reduced candidate context only. For a requested earlier/later boundary, derive original context around the requested change. Context longer than one provider unit is split into bounded ordered proxy windows whose validated union covers the complete requested interval; do not re-upload the whole original by default. A rerun weeks later reconstructs those windows locally from source timecodes, the source hash, current candidate version, and the saved notes.
 
 Google Search grounding can return citations and search-query information, but it is a separate, chargeable action. It must run only when the user chooses current industry/trend research in the editorial brief. It must never promise views or claim knowledge of a platform algorithm. [Grounding with Google Search](https://ai.google.dev/gemini-api/docs/google-search)
 
@@ -111,7 +111,7 @@ On “Resolve issues,” the app chooses the smallest truthful context:
 - A note asking to begin earlier or end later creates a local original-context proxy from `min(current start, referenced note source time) - 5 seconds` through `max(current end, referenced note source time) + 5 seconds`, clamped to the source duration.
 - A note asking to remove the second half asks Gemini to select an earlier end; Phase Two does not stitch arbitrary discontinuous excerpts.
 
-An original-context proxy may not exceed 120 seconds. If the submitted notes would require more, the application asks the user to narrow the request rather than silently uploading the full source. Gemini may choose only a final range contained in the proxy it received.
+One original-context provider window may not exceed 120 seconds. If submitted notes require more context, the application creates ordered overlapping windows and validates their complete coverage rather than rejecting the output or silently uploading the full source. Gemini may choose only one finite positive contiguous final range contained in the union of the exact windows it received.
 
 Gemini receives the proxy, current revision record, relevant transcript words when available, the editorial brief, and the selected notes. It returns a strict plan; it does not call local tools, return chain-of-thought, or issue unbounded instructions.
 
@@ -131,9 +131,9 @@ The user copies the drafts and posts manually. No account connection, scheduling
 
 The local page offers a single plain-language action: `Create AI voice draft`. It is available for a selected Phase Two version and never runs merely because a clip was kept, a note was saved, or the page reloaded.
 
-Before it runs, the disclosure states that Gemini receives the current bounded clip/context proxy, the local editorial brief, the selected notes, and—only if the user enabled it—Google Search grounding for current audience/platform guidance. The original source is not uploaded by default.
+Before it runs, the disclosure states that Gemini receives bounded ordered context/frame windows covering the current selected clip, the local editorial brief, the selected notes, and—only if the user enabled it—Google Search grounding for current audience/platform guidance. The original source is not uploaded by default.
 
-The director returns a strict narration plan: exact words, one delivery direction, a built-in Gemini voice, source evidence for claims, and any research citations. Local validation rejects a plan that reads like a transcript, repeats an unsupported claim, exceeds the clip’s safe narration budget, requests music/voice cloning, or lacks evidence. Gemini TTS then renders that exact text locally as a 24 kHz WAV. The user can play the audio, read the script, view its evidence, and reject it before it is mixed into a new narrated preview.
+The director returns a strict candidate-relative semantic timeline: a variable sequence of exact spoken segments and explicit visually justified silence intervals, one delivery direction, a built-in Gemini voice, source evidence for claims, and any research citations. There is no fixed beat count or universal output-duration target. Local validation rejects unsupported claims, missing evidence, overlapping or uncovered intervals, mixed/unknown timebases, music, or voice cloning. Gemini TTS renders each bounded speech segment; local code records exact PCM and audible timing, optionally validates word alignment with the existing Faster Whisper dependency, and assembles one candidate-length WAV without changing Gemini's voice. The user can play the audio, read the script, view its evidence and measured timing, and reject it before it is mixed into a new narrated preview.
 
 For a silent clip, narration is the only output audio. For a clip that has source audio, the existing source track is locally ducked under the narration. The product does not generate music. `Use this voice` is a separate approval that creates a new 1080×1920 output; it cannot overwrite the original candidate or a prior editorial version.
 
@@ -238,7 +238,7 @@ Local code rejects a plan that:
 
 - omits or changes the supplied source hash, candidate/version identity, or uploaded-context bounds
 - is outside the uploaded context or original duration
-- is not one contiguous 20–60 second range
+- is not one finite positive contiguous range contained in the complete ordered context
 - requests synthetic voice, music, B-roll, arbitrary effects, publication, or an unsupported layout
 - adds a spoken caption to a visual-only source
 - contains overlay/post language without evidence
@@ -270,7 +270,7 @@ This is a separate user-triggered call after an approved editorial preview. It m
 ## Fixed Quality Rules
 
 1. A good revision is coherent, factual, and user-approved—not merely more animated.
-2. Captions come from local aligned words and remain verbatim. Gemini may request emphasis or placement only through the fixed renderer style.
+2. Source captions come from local aligned words and remain verbatim. Generated-narration `word_sequence` captions require validated alignment of the exact Gemini audio; when alignment is unavailable, only a truthful measured phrase-level treatment is allowed. Gemini may request emphasis or placement only through the fixed renderer style.
 3. Silent sources get no spoken captions. A short screen overlay must be clearly an editorial label, supported by source evidence, and reviewable.
 4. Existing audio may be cleaned and normalized. An explicit, source-grounded Gemini TTS narration draft may be mixed after its script/audio preview is approved; generated music and voice cloning never enter Phase Two.
 5. The primary screen-demo treatment preserves visible UI. It may use a safe fit/blur treatment and one fixed hook/CTA overlay; it does not crop away product content to imitate a talking-head clip.
@@ -278,6 +278,7 @@ This is a separate user-triggered call after an approved editorial preview. It m
 7. Research recommendations are advisory, dated, cited when web-grounded, and never described as a prediction of views.
 8. The embedded app uses Gemini Function Calling plus a small typed local tool registry. An optional Gemini CLI MCP adapter may expose that same registry later; it never receives broader tools and is not required for the browser workflow.
 9. `Review this draft once` is an observation-only screenshot critique. It saves one grade and lesson, then stops; it cannot trigger narration, a corrected draft, a render, export, publishing, or an automatic retry.
+10. Provider window, image-count, retry, and timeout ceilings are bounded work-unit safeguards. They must paginate or scale to cover a complete output and never become a universal final-duration rule.
 
 ## Build Tasks and Gates
 

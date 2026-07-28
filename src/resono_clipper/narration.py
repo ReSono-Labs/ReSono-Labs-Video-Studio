@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+from array import array
 import math
 from dataclasses import dataclass
 import hashlib
@@ -10,16 +11,23 @@ import json
 import logging
 from pathlib import Path
 import subprocess
+import sys
 import time
 from typing import Callable, Protocol
 import wave
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .captions import TimedNarrationCaption, write_ass_captions, write_timed_narration_captions
 from .config import Settings
 from .editorial import ContextSelection, EditorialError, EditorialLedgerService
-from .frame_manifest import FrameManifestError, ensure_source_frame_manifest, save_visible_actions
+from .frame_manifest import (
+    FrameManifestError,
+    ManifestWindow,
+    ensure_source_frame_manifest,
+    manifest_windows,
+    save_visible_actions,
+)
 from .models import (
     CandidateRevisionHistory,
     NarrationBeat,
@@ -28,10 +36,13 @@ from .models import (
     EditorialCaptionPolicy,
     EditorialProjectStatus,
     NarrationArtifacts,
+    NarrationAlignmentStatus,
     NarrationDeliveryStyle,
     NarrationDraft,
     NarrationPlan,
     NarrationRequest,
+    NarrationSegmentKind,
+    NarrationTimebase,
     NarrationVoice,
     ProjectState,
     ProjectStatus,
@@ -65,14 +76,10 @@ from .transcribe import FasterWhisperTranscriber, NoUsableSpeechError, Transcrib
 PCM_SAMPLE_RATE = 24_000
 PCM_SAMPLE_WIDTH = 2
 PCM_CHANNELS = 1
-MIN_NARRATION_WORDS = 12
-MAX_NARRATION_CHARACTERS = 600
-MAX_NARRATION_SHARE = 0.90
-NATURAL_PACING_TOLERANCE_SECONDS = 0.75
-MIN_NATURAL_TEMPO = 0.82
-MAX_NATURAL_TEMPO = 1.18
 MAX_PLAN_SELF_CORRECTIONS = 2
-MAX_TTS_REQUESTS_PER_DRAFT = 8
+MAX_TTS_REQUESTS_PER_SPEECH_SEGMENT = 1
+MAX_NARRATION_TRANSCRIPT_EVIDENCE_LINES = 240
+NARRATION_TRANSCRIPT_WINDOW_WORDS = 20
 
 
 logger = logging.getLogger(__name__)
@@ -95,11 +102,23 @@ class GeminiNarrationError(NarrationError):
 class NarrationPacingGateError(NarrationError):
     """A measured TTS timing failure Gemini can correct by replanning the beat."""
 
+    def __init__(self, message: str, measurements: list[dict[str, object]] | None = None) -> None:
+        super().__init__(message)
+        self.measurements = measurements or []
+
 
 @dataclass
 class TTSRequestBudget:
     used: int = 0
-    maximum: int = MAX_TTS_REQUESTS_PER_DRAFT
+    # ``None`` means the service derives a work-scaled allowance from the
+    # current semantic plan. Tests and callers may still supply a smaller
+    # explicit ceiling to prove safe budget rejection.
+    maximum: int | None = None
+    work_scaled: bool = True
+
+    def __post_init__(self) -> None:
+        if self.maximum is not None:
+            self.work_scaled = False
 
 
 @dataclass(frozen=True)
@@ -131,6 +150,21 @@ class _NarrationCorrectionPayload(BaseModel):
     plan: NarrationPlan
 
 
+class _VisualWindowAnalysis(BaseModel):
+    """Strict local aggregation input returned for one independent image window."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = Field(ge=1, le=1)
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version_id: str = Field(pattern=r"^clip-[0-9]{2}-v[1-9][0-9]*$")
+    window_id: str = Field(min_length=1, max_length=100)
+    window_index: int = Field(ge=1)
+    window_count: int = Field(ge=1)
+    section_ids: list[str] = Field(min_length=1, max_length=8)
+    visible_sequence_summary: str = Field(min_length=3, max_length=120)
+
+
 @dataclass(frozen=True)
 class TTSResult:
     pcm: bytes
@@ -150,8 +184,8 @@ class NarrationUploadDisclosure:
         return self.source_end - self.source_start
 
     @property
-    def tts_request_budget(self) -> int:
-        return MAX_TTS_REQUESTS_PER_DRAFT
+    def tts_requests_per_speech_segment(self) -> int:
+        return MAX_TTS_REQUESTS_PER_SPEECH_SEGMENT
 
 
 class GeminiNarrationDirector(Protocol):
@@ -205,21 +239,48 @@ class GeminiFileNarrationDirector:
         try:
             if len(frame_paths) != len(manifest.sections):
                 raise NarrationError("The local source-frame map is incomplete. Create a new voice draft before continuing.")
-            input_parts: list[dict[str, str]] = [{"type": "text", "text": prompt}]
-            for section, frame_path in zip(manifest.sections, frame_paths, strict=True):
-                image_bytes = frame_path.read_bytes()
-                if not image_bytes:
-                    raise NarrationError("A local source screenshot is unavailable. Create a new voice draft before continuing.")
-                input_parts.append(
-                    {
-                        "type": "image",
-                        "data": base64.b64encode(image_bytes).decode("ascii"),
-                        "mime_type": "image/jpeg",
-                    }
+            windows = manifest_windows(manifest)
+            frame_by_section = {
+                section.id: frame_path
+                for section, frame_path in zip(manifest.sections, frame_paths, strict=True)
+            }
+            if len(windows) == 1:
+                return self._create_plan_interaction(
+                    client,
+                    prompt,
+                    windows[0],
+                    frame_by_section,
+                    use_current_research=use_current_research,
                 )
+
+            analyses: list[_VisualWindowAnalysis] = []
+            usages: list[ProviderUsage] = []
+            for window in windows:
+                input_parts = [{"type": "text", "text": _visual_window_prompt(window)}]
+                input_parts.extend(_inline_window_images(window, frame_by_section))
+                interaction = client.interactions.create(
+                    model=self._model_name,
+                    input=input_parts,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": _VisualWindowAnalysis.model_json_schema(),
+                    },
+                    generation_config={"thinking_level": "high"},
+                )
+                raw_text = getattr(interaction, "output_text", None)
+                if not isinstance(raw_text, str) or not raw_text.strip():
+                    raise NarrationError("Gemini did not return a complete visual window analysis. Nothing was changed.")
+                analysis = _VisualWindowAnalysis.model_validate_json(raw_text)
+                _validate_visual_window_analysis(window, analysis)
+                analyses.append(analysis)
+                if (usage := _provider_usage(interaction)) is not None:
+                    usages.append(usage)
+
+            aggregation_prompt = prompt + "\n\n" + _visual_aggregation_prompt(manifest, analyses)
             options: dict[str, object] = {
                 "model": self._model_name,
-                "input": input_parts,
+                "input": [{"type": "text", "text": aggregation_prompt}],
                 "response_format": {
                     "type": "text",
                     "mime_type": "application/json",
@@ -233,9 +294,13 @@ class GeminiFileNarrationDirector:
             raw_text = getattr(interaction, "output_text", None)
             if not isinstance(raw_text, str) or not raw_text.strip():
                 raise NarrationError("Gemini did not return a usable narration script. Nothing was changed. Try again.")
+            plan = NarrationPlan.model_validate_json(raw_text)
+            _require_candidate_relative_provider_timebase(plan)
+            if (usage := _provider_usage(interaction)) is not None:
+                usages.append(usage)
             return NarrationPlanResult(
-                plan=NarrationPlan.model_validate_json(raw_text),
-                usage=_provider_usage(interaction),
+                plan=plan,
+                usage=_sum_provider_usage(usages),
                 citations=tuple(_research_citations(interaction)),
                 research_queries=tuple(_research_queries(interaction)),
                 interaction_id=_interaction_id(interaction),
@@ -255,6 +320,43 @@ class GeminiFileNarrationDirector:
             # provider failure in the local server log for diagnosis.
             logger.exception("Image-only Gemini narration planning failed")
             raise NarrationError(_provider_failure_message(error, "create a narration draft")) from error
+
+    def _create_plan_interaction(
+        self,
+        client: object,
+        prompt: str,
+        window: ManifestWindow,
+        frame_by_section: dict[str, Path],
+        *,
+        use_current_research: bool,
+    ) -> NarrationPlanResult:
+        input_parts = [{"type": "text", "text": prompt}]
+        input_parts.extend(_inline_window_images(window, frame_by_section))
+        options: dict[str, object] = {
+            "model": self._model_name,
+            "input": input_parts,
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": narration_plan_response_schema(require_sections=True),
+            },
+            "generation_config": {"thinking_level": "high"},
+        }
+        if use_current_research:
+            options["tools"] = [{"type": "google_search"}]
+        interaction = client.interactions.create(**options)
+        raw_text = getattr(interaction, "output_text", None)
+        if not isinstance(raw_text, str) or not raw_text.strip():
+            raise NarrationError("Gemini did not return a usable narration script. Nothing was changed. Try again.")
+        plan = NarrationPlan.model_validate_json(raw_text)
+        _require_candidate_relative_provider_timebase(plan)
+        return NarrationPlanResult(
+            plan=plan,
+            usage=_provider_usage(interaction),
+            citations=tuple(_research_citations(interaction)),
+            research_queries=tuple(_research_queries(interaction)),
+            interaction_id=_interaction_id(interaction),
+        )
 
     def correct(self, previous_interaction_id: str, prompt: str) -> NarrationCorrectionResult:
         """Ask the same active Gemini session to explain and fix one measured failure."""
@@ -279,6 +381,7 @@ class GeminiFileNarrationDirector:
             if not isinstance(raw_text, str) or not raw_text.strip():
                 raise NarrationError("Gemini did not return a usable correction. Nothing was rendered. Try again.")
             payload = _NarrationCorrectionPayload.model_validate_json(raw_text)
+            _require_candidate_relative_provider_timebase(payload.plan)
             return NarrationCorrectionResult(
                 plan=payload.plan,
                 failure_explanation=payload.failure_explanation,
@@ -494,6 +597,8 @@ class NarrationService:
                     "local_gate_failure": str(error),
                     "rejected_plan": plan_result.plan.model_dump(mode="json"),
                 }
+                if isinstance(error, NarrationPacingGateError) and error.measurements:
+                    rejected["timing_measurements"] = error.measurements
                 correction_audit.append(rejected)
                 _write_narration_correction_record(
                     correction_path,
@@ -544,6 +649,10 @@ class NarrationService:
                         timed_plan,
                         cache=tts_cache,
                         budget=tts_budget,
+                        cancellation_requested=lambda: _narration_cancel_requested(
+                            self._store,
+                            project_id,
+                        ),
                     )
                 except NarrationPacingGateError as error:
                     plan_result = self_correct_after_gate(error)
@@ -581,7 +690,30 @@ class NarrationService:
                     ),
                 ),
             )
-            narration_words = self._generated_narration_words(audio_path)
+            narration_words, alignment_status = self._generated_narration_words(
+                audio_path,
+                draft.plan,
+            )
+            draft = draft.model_copy(
+                update={
+                    "plan": draft.plan.model_copy(
+                        update={
+                            "beats": [
+                                beat.model_copy(
+                                    update={
+                                        "alignment_status": (
+                                            alignment_status
+                                            if beat.kind is NarrationSegmentKind.SPEECH
+                                            else NarrationAlignmentStatus.NOT_ATTEMPTED
+                                        )
+                                    }
+                                )
+                                for beat in draft.plan.beats
+                            ]
+                        }
+                    )
+                }
+            )
             self._render_preview(project, source_path, version, brief.audio_policy, draft, narration_words)
             self._append_draft(project, history, version, draft)
             if plan_result.deletion_warning:
@@ -737,16 +869,48 @@ class NarrationService:
             narration_path=audio,
         )
 
-    def _generated_narration_words(self, audio_path: Path) -> list[TranscriptWord]:
-        """Align generated voice locally; caption rhythm never depends on guessed timings."""
+    def _generated_narration_words(
+        self,
+        audio_path: Path,
+        plan: NarrationPlan,
+    ) -> tuple[list[TranscriptWord], NarrationAlignmentStatus]:
+        """Accept word choreography only after exact local script validation."""
 
         try:
             result = self._narration_transcriber.transcribe(audio_path, self._settings.whisper_model)
         except (NoUsableSpeechError, TranscriptionError):
             # The clean beat headline remains a safe fallback. A provider or
             # local alignment problem cannot silently invent word timings.
-            return []
-        return [word for segment in result.segments for word in segment.words]
+            return [], NarrationAlignmentStatus.UNAVAILABLE
+        words = [word for segment in result.segments for word in segment.words]
+        if not words:
+            return [], NarrationAlignmentStatus.UNAVAILABLE
+        origin = plan.beats[0].source_start
+        assigned_word_count = 0
+        for beat in plan.beats:
+            start = beat.source_start - origin
+            end = beat.source_end - origin
+            assigned = [
+                word
+                for word in words
+                if start <= (word.start + word.end) / 2 < end
+                or (
+                    beat is plan.beats[-1]
+                    and abs((word.start + word.end) / 2 - end) <= 0.001
+                )
+            ]
+            assigned_word_count += len(assigned)
+            if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+                if assigned:
+                    return [], NarrationAlignmentStatus.UNAVAILABLE
+                continue
+            intended = [_caption_token(token) for token in beat.spoken_text.split()]
+            observed = [_caption_token(word.text) for word in assigned]
+            if intended != observed:
+                return [], NarrationAlignmentStatus.UNAVAILABLE
+        if assigned_word_count != len(words):
+            return [], NarrationAlignmentStatus.UNAVAILABLE
+        return words, NarrationAlignmentStatus.AVAILABLE_VALIDATED
 
     def _append_draft(
         self,
@@ -796,6 +960,115 @@ class NarrationService:
         return project
 
 
+def _inline_window_images(
+    window: ManifestWindow,
+    frame_by_section: dict[str, Path],
+) -> list[dict[str, str]]:
+    parts: list[dict[str, str]] = []
+    for section in window.sections:
+        frame_path = frame_by_section.get(section.id)
+        if frame_path is None:
+            raise NarrationError("The local source-frame map is incomplete. Create a new voice draft before continuing.")
+        image_bytes = frame_path.read_bytes()
+        if not image_bytes:
+            raise NarrationError("A local source screenshot is unavailable. Create a new voice draft before continuing.")
+        parts.append(
+            {
+                "type": "image",
+                "data": base64.b64encode(image_bytes).decode("ascii"),
+                "mime_type": "image/jpeg",
+            }
+        )
+    return parts
+
+
+def _visual_window_prompt(window: ManifestWindow) -> str:
+    section_payload = [
+        {
+            "section_id": section.id,
+            "source_start": section.source_start,
+            "source_end": section.source_end,
+            "candidate_start": section.candidate_start,
+            "candidate_end": section.candidate_end,
+            "sample_source_time": section.sample_source_time,
+            "selection_reason": section.selection_reason.value,
+        }
+        for section in window.sections
+    ]
+    return "\n".join(
+        [
+            "Analyze only this bounded ordered source-frame window.",
+            "Return only JSON matching the supplied schema. Describe the visible sequence factually in at most 120 characters.",
+            "The first or last image may overlap an adjacent window. Do not infer actions outside this window.",
+            "Copy every identity and ordered section ID exactly.",
+            f"schema_version: 1",
+            f"source_sha256: {window.source_sha256}",
+            f"version_id: {window.version_id}",
+            f"window_id: {window.id}",
+            f"window_index: {window.index}",
+            f"window_count: {window.count}",
+            "sections: " + json.dumps(section_payload, ensure_ascii=False),
+        ]
+    )
+
+
+def _validate_visual_window_analysis(window: ManifestWindow, analysis: _VisualWindowAnalysis) -> None:
+    if (
+        analysis.schema_version != 1
+        or analysis.source_sha256 != window.source_sha256
+        or analysis.version_id != window.version_id
+        or analysis.window_id != window.id
+        or analysis.window_index != window.index
+        or analysis.window_count != window.count
+        or tuple(analysis.section_ids) != window.section_ids
+    ):
+        raise NarrationError("Gemini returned a visual window that does not match the complete local manifest.")
+
+
+def _visual_aggregation_prompt(
+    manifest: SourceFrameManifest,
+    analyses: list[_VisualWindowAnalysis],
+) -> str:
+    expected_windows = manifest_windows(manifest)
+    if len(analyses) != len(expected_windows):
+        raise NarrationError("The visual-window analysis is incomplete. Nothing was changed.")
+    for window, analysis in zip(expected_windows, analyses, strict=True):
+        _validate_visual_window_analysis(window, analysis)
+    payload = [
+        {
+            "i": analysis.window_index,
+            "t": [window.source_start, window.source_end],
+            "s": analysis.section_ids,
+            "v": analysis.visible_sequence_summary,
+        }
+        for window, analysis in zip(expected_windows, analyses, strict=True)
+    ]
+    return "\n".join(
+        [
+            "Complete locally validated visual evidence follows.",
+            "These independent bounded windows are in exact source order. Adjacent windows deliberately repeat their overlap section.",
+            "Their ordered union covers the complete selected interval. Use every window, deduplicate only the repeated overlap, and do not rely on remote conversation memory.",
+            "Compact keys: i=validated window index, t=absolute source range, s=ordered section IDs, v=visible sequence.",
+            "Visual window analyses: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+        ]
+    )
+
+
+def _sum_provider_usage(usages: list[ProviderUsage]) -> ProviderUsage | None:
+    if not usages:
+        return None
+
+    def summed(field: str) -> int | None:
+        values = [getattr(usage, field) for usage in usages]
+        return sum(value for value in values if value is not None) if any(value is not None for value in values) else None
+
+    return ProviderUsage(
+        input_tokens=summed("input_tokens"),
+        output_tokens=summed("output_tokens"),
+        total_tokens=summed("total_tokens"),
+    )
+
+
 def build_narration_prompt(
     project: ProjectState,
     version: RevisionVersion,
@@ -809,13 +1082,12 @@ def build_narration_prompt(
     """Give the director compact image/time context, not a request to invent claims."""
 
     relevant_words = [word for word in words if word.end > version.source_start and word.start < version.source_end]
+    transcript_lines, transcript_compacted = _bounded_narration_transcript_lines(relevant_words)
     safe_notes = [
         {"intent": note.intent.value, "source_time": round(note.source_time, 2), "text": note.text.strip()}
         for note in history.notes
         if note.version_id == version.id
     ]
-    max_words = _max_words(version)
-    min_words = _min_flow_words(version)
     return "\n".join(
         [
             "You are a meticulous short-video creative director. Analyze only the ordered uploaded source screenshots and supplied local brief. The images are a compact sequence from one bounded short, not unrelated examples.",
@@ -824,30 +1096,18 @@ def build_narration_prompt(
             "Write one natural narration that makes this exact clip understandable to its stated audience. Open quickly, explain only visible/source-supported value, and end with the supplied CTA only when it is supported by the brief.",
             "Every factual product claim must be visibly supported by the uploaded clip or explicitly listed in approved_claims. Do not promise results, views, savings, speed, integrations, or capabilities that are not supported.",
             "This narration is a new voiceover layer. Never pretend it is a transcript or words spoken in the source.",
-            f"Use between {min_words} and {max_words} words. The narration must flow across the entire clip, not end early.",
-            "Return exactly 4 ordered beats. Each beat must last 9–11 seconds and include: absolute source_start/source_end, ordered section_ids from the frame manifest covering that beat, a concise visible_action describing the visible action across those sections, exact spoken_text of 17–19 words, caption_text, emphasized_text, caption_mode, and placement top or bottom. This word range is deliberate: leave room for natural voice pacing and visible screen changes; do not cram extra clauses into a beat. You are the creative director: choose one of these treatments per beat based on visual importance, pacing, and readable screen space: caption_mode='none' with caption_text='' and emphasized_text='' for no overlay; 'phrase' to show one 3–9-word phrase only while it is spoken; 'word_sequence' to show that chosen phrase one word at a time at the matching spoken-word timing; or 'hold_to_beat_end' to show the phrase from when it is spoken until the end of that beat's audio. Otherwise caption_text must be an exact contiguous 3–9-word phrase from that beat's spoken_text (72 characters or fewer), and emphasized_text must be one exact word inside it. There is no default caption density: use the treatment only when it improves attention or understanding. Choose placement that avoids visible app headers, controls, and active text. Never use a disconnected headline.",
-            "Timing is a hard requirement: first beat starts within 1.0 second of clip opening; final beat ends in the final 2.0 seconds; beats cannot overlap; planned gaps must stay at or under 1.25 seconds. Write enough spoken words for each beat to naturally fill its visual interval. A pause is allowed only between visible screen actions, never as dead air.",
+            "The narration length must follow the visible story and the user's requested outcome. Do not target a preset final duration, preset total word count, or preset number of intervals.",
+            "Set schema_version=3 and timebase='candidate_relative'. Return a variable-length ordered beats array representing the complete semantic timeline from exactly 0.0 through the clip duration. Every interval must be contiguous with the next: no overlap and no uncovered time, however small.",
+            "For each interval set kind='speech' or kind='intentional_silence'. A speech interval is one coherent Gemini voice work unit, lasts no more than 30 seconds, has nonempty spoken_text, silence_reason='', and includes ordered section_ids plus a concise visible_action supported by those sections. An intentional_silence interval has spoken_text='', a nonempty silence_reason explaining why the visible action benefits from quiet, caption_mode='none', caption_text='', emphasized_text='', and the same visual evidence fields. Never use implicit gaps for pauses.",
+            "Set script to the exact speech-interval spoken_text values joined by one space in timeline order. Write each speech unit to fit its declared visual interval at natural conversational pace; local code measures the returned PCM and rejects an overrun instead of stretching the source video.",
+            "For a speech interval choose one caption treatment only when it improves attention or understanding: caption_mode='none' with empty text; 'phrase' for one exact contiguous 3–9-word spoken phrase; 'word_sequence' only when word choreography is genuinely valuable; or 'hold_to_beat_end'. Nonempty caption_text must be 72 characters or fewer, emphasized_text must be one exact word inside it, and placement must be top or bottom to avoid visible UI. Local code uses word_sequence only after local ASR validates the generated words; otherwise it truthfully falls back to phrase timing.",
             f"Use this exact built-in voice: {request.voice.value}. Make delivery_instruction specific to pacing, tone, and emphasis, but do not request voice imitation.",
-            "Every evidence item must use absolute source seconds inside the clip and supports='narration'.",
+            "Every evidence item must use absolute source seconds inside the clip and supports='narration'. Local code rebuilds this evidence from the validated semantic intervals before persistence.",
             "Current-web research enabled: " + ("yes; use it only for audience/platform style, cite no product facts from it" if use_current_research else "no; do not assume current trends"),
             "Source hash: " + project.source.sha256,
             f"Candidate/version: {version.id}",
             f"Clip source range: {version.source_start:.2f}s–{version.source_end:.2f}s",
-            "Frame manifest (the uploaded images appear in this exact order): " + json.dumps(
-                [
-                    {
-                        "section_id": section.id,
-                        "source_start": section.source_start,
-                        "source_end": section.source_end,
-                        "candidate_start": section.candidate_start,
-                        "candidate_end": section.candidate_end,
-                        "sample_source_time": section.sample_source_time,
-                        "selection_reason": section.selection_reason.value,
-                    }
-                    for section in manifest.sections
-                ],
-                ensure_ascii=False,
-            ),
+            _narration_manifest_prompt_line(manifest),
             "User request: " + project.request.description,
             "Editorial brief: " + json.dumps(
                 {
@@ -875,12 +1135,84 @@ def build_narration_prompt(
                 ensure_ascii=False,
             ),
             "Saved notes: " + json.dumps(safe_notes, ensure_ascii=False),
-            "Relevant local words: " + (
-                " ".join(f"[{word.start:.2f}-{word.end:.2f}] {word.text}" for word in relevant_words)
-                if relevant_words
+            (
+                "Relevant local words"
+                + (" (deterministic ordered windows spanning the complete clip)" if transcript_compacted else "")
+                + ": "
+            )
+            + (
+                " ".join(transcript_lines)
+                if transcript_lines
                 else "No usable local speech exists. Use the visible clip only."
             ),
         ]
+    )
+
+
+def _bounded_narration_transcript_lines(
+    words: list[TranscriptWord],
+) -> tuple[list[str], bool]:
+    """Bound prompt size while retaining verbatim windows across the full interval."""
+
+    if len(words) <= MAX_NARRATION_TRANSCRIPT_EVIDENCE_LINES:
+        selected = words
+        compacted = False
+    else:
+        window_count = max(
+            2,
+            MAX_NARRATION_TRANSCRIPT_EVIDENCE_LINES // NARRATION_TRANSCRIPT_WINDOW_WORDS,
+        )
+        max_start = max(0, len(words) - NARRATION_TRANSCRIPT_WINDOW_WORDS)
+        starts = {
+            round(index * max_start / (window_count - 1))
+            for index in range(window_count)
+        }
+        indices = sorted(
+            {
+                word_index
+                for start in starts
+                for word_index in range(
+                    start,
+                    min(start + NARRATION_TRANSCRIPT_WINDOW_WORDS, len(words)),
+                )
+            }
+        )
+        selected = [words[index] for index in indices]
+        compacted = True
+    return (
+        [f"[{word.start:.2f}-{word.end:.2f}] {word.text.strip()}" for word in selected],
+        compacted,
+    )
+
+
+def _narration_manifest_prompt_line(manifest: SourceFrameManifest) -> str:
+    if len(manifest.sections) <= 8:
+        return "Frame manifest (the uploaded images appear in this exact order): " + json.dumps(
+            [
+                {
+                    "section_id": section.id,
+                    "source_start": section.source_start,
+                    "source_end": section.source_end,
+                    "candidate_start": section.candidate_start,
+                    "candidate_end": section.candidate_end,
+                    "sample_source_time": section.sample_source_time,
+                    "selection_reason": section.selection_reason.value,
+                }
+                for section in manifest.sections
+            ],
+            ensure_ascii=False,
+        )
+    return "Complete frame manifest identity (bounded visual-window analyses will follow): " + json.dumps(
+        {
+            "schema_version": manifest.schema_version,
+            "version_id": manifest.version_id,
+            "source_sha256": manifest.source_sha256,
+            "source_start": manifest.source_start,
+            "source_end": manifest.source_end,
+            "section_count": len(manifest.sections),
+            "window_count": len(manifest_windows(manifest)),
+        },
+        ensure_ascii=False,
     )
 
 
@@ -898,12 +1230,17 @@ def validate_narration_plan(
     if plan.voice is not request.voice:
         raise NarrationError("Gemini changed the selected voice. Nothing was rendered. Try again.")
     if not plan.beats:
-        raise NarrationError("Gemini did not return the required timed visual beats. Nothing was rendered. Try again.")
-    count = _word_count(plan.script)
-    if count < _min_flow_words(version) or count > _max_words(version):
-        raise NarrationError("Gemini wrote a narration that does not fit this short. Nothing was rendered. Try again.")
-    if len(plan.beats) != 4:
-        raise NarrationError("Gemini did not create exactly four timed visual beats. Nothing was rendered. Try again.")
+        raise NarrationError("Gemini did not return the required semantic timeline. Nothing was rendered. Try again.")
+    expected_script = " ".join(
+        beat.spoken_text
+        for beat in plan.beats
+        if beat.kind is NarrationSegmentKind.SPEECH
+    )
+    if plan.script != expected_script:
+        raise NarrationError(
+            "Gemini's script does not exactly match its ordered speech intervals. "
+            "Nothing was rendered. Try again."
+        )
     lowered = plan.script.casefold()
     prohibited = [item.casefold() for item in brief.prohibited_claims]
     if any(term and term in lowered for term in prohibited):
@@ -920,27 +1257,48 @@ def validate_narration_plan(
         _validate_frame_sections(version, plan.beats, manifest)
 
 
+def _require_candidate_relative_provider_timebase(plan: NarrationPlan) -> None:
+    """Reject a new provider plan unless it declares the one wire timebase."""
+
+    if plan.schema_version != 3 or plan.timebase is not NarrationTimebase.CANDIDATE_RELATIVE:
+        raise NarrationError(
+            "Gemini returned narration timing without the required versioned candidate-relative timebase. "
+            "Nothing was changed. Try again."
+        )
+
+
 def _canonicalize_timed_evidence(plan: NarrationPlan, version: RevisionVersion) -> NarrationPlan:
-    """Normalize a bounded proxy's relative beats, then persist only those source-bound visual ranges."""
+    """Convert only an explicitly candidate-relative plan to source coordinates."""
 
     if not plan.beats:
         return plan
-    duration = version.source_end - version.source_start
-    relative_proxy_times = all(
-        0 <= beat.source_start < beat.source_end <= duration + 0.001
-        for beat in plan.beats
-    ) and version.source_start > 0
-    beats = [
-        beat.model_copy(
-            update={
-                "source_start": round(beat.source_start + version.source_start, 3),
-                "source_end": round(beat.source_end + version.source_start, 3),
-            }
-        )
-        if relative_proxy_times
-        else beat
-        for beat in plan.beats
-    ]
+    if plan.timebase is NarrationTimebase.CANDIDATE_RELATIVE:
+        duration = version.source_end - version.source_start
+        if any(
+            beat.source_start < 0
+            or beat.source_start >= beat.source_end
+            or beat.source_end > duration + 0.001
+            for beat in plan.beats
+        ):
+            raise NarrationError(
+                "Gemini returned candidate-relative narration timing outside this clip. "
+                "Nothing was changed. Try again."
+            )
+        beats = [
+            beat.model_copy(
+                update={
+                    "source_start": round(beat.source_start + version.source_start, 3),
+                    "source_end": round(beat.source_end + version.source_start, 3),
+                }
+            )
+            for beat in plan.beats
+        ]
+    elif plan.timebase is NarrationTimebase.SOURCE_ABSOLUTE:
+        # Backward-read path for persisted pre-correction records and fixtures.
+        # No numeric-range inference or mutation is performed.
+        beats = list(plan.beats)
+    else:  # pragma: no cover - Enum validation rejects this before the service.
+        raise NarrationError("The narration timing coordinate system is unsupported.")
     evidence = [
         RevisionEvidence(
             kind=RevisionEvidenceKind.VISUAL,
@@ -950,7 +1308,13 @@ def _canonicalize_timed_evidence(plan: NarrationPlan, version: RevisionVersion) 
         )
         for beat in beats
     ]
-    return plan.model_copy(update={"beats": beats, "evidence": evidence})
+    return plan.model_copy(
+        update={
+            "timebase": NarrationTimebase.SOURCE_ABSOLUTE,
+            "beats": beats,
+            "evidence": evidence,
+        }
+    )
 
 
 def _complete_frame_section_mapping(plan: NarrationPlan, manifest: SourceFrameManifest) -> NarrationPlan:
@@ -991,7 +1355,9 @@ def narration_plan_response_schema(*, require_sections: bool = False) -> dict[st
     beat_required = [
         "source_start",
         "source_end",
+        "kind",
         "spoken_text",
+        "silence_reason",
         "caption_text",
         "emphasized_text",
         "placement",
@@ -1003,7 +1369,9 @@ def narration_plan_response_schema(*, require_sections: bool = False) -> dict[st
     beat_properties: dict[str, object] = {
         "source_start": {"type": "number"},
         "source_end": {"type": "number"},
+        "kind": {"type": "string", "enum": ["speech", "intentional_silence"]},
         "spoken_text": {"type": "string"},
+        "silence_reason": {"type": "string"},
         "caption_text": {"type": "string"},
         "emphasized_text": {"type": "string"},
         "placement": {"type": "string", "enum": ["top", "bottom"]},
@@ -1026,6 +1394,8 @@ def narration_plan_response_schema(*, require_sections: bool = False) -> dict[st
         "type": "object",
         "additionalProperties": False,
         "properties": {
+            "schema_version": {"type": "integer", "enum": [3]},
+            "timebase": {"type": "string", "enum": ["candidate_relative"]},
             "script": {"type": "string"},
             "delivery_instruction": {"type": "string"},
             "voice": {"type": "string", "enum": [voice.value for voice in NarrationVoice]},
@@ -1041,7 +1411,7 @@ def narration_plan_response_schema(*, require_sections: bool = False) -> dict[st
                 },
             },
         },
-        "required": ["script", "delivery_instruction", "voice", "rationale", "evidence", "beats"],
+        "required": ["schema_version", "timebase", "script", "delivery_instruction", "voice", "rationale", "evidence", "beats"],
     }
 
 
@@ -1091,7 +1461,7 @@ def _write_narration_correction_record(
     write_json_atomic(
         path,
         {
-            "schema_version": 1,
+            "schema_version": 2,
             "draft_id": draft_id,
             "created_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "initial_prompt": initial_prompt,
@@ -1111,35 +1481,45 @@ def _interaction_id(interaction: object) -> str | None:
 
 
 def _validate_timed_beats(version: RevisionVersion, beats: list[NarrationBeat]) -> None:
-    """Keep the TTS and captions tied to the real visual sequence, from first frame to last."""
+    """Require an explicit semantic interval for every instant in the candidate."""
 
-    clip_duration = version.source_end - version.source_start
     ordered = sorted(beats, key=lambda beat: beat.source_start)
     if ordered != beats:
-        raise NarrationError("Gemini returned timed beats out of order. Nothing was rendered. Try again.")
-    if beats[0].source_start - version.source_start > 1.0:
-        raise NarrationError("Gemini left the opening without narration. Nothing was rendered. Try again.")
-    if version.source_end - beats[-1].source_end > 2.0:
-        raise NarrationError("Gemini ended narration before the closing visual. Nothing was rendered. Try again.")
+        raise NarrationError("Gemini returned semantic intervals out of order. Nothing was rendered. Try again.")
+    if abs(beats[0].source_start - version.source_start) > 0.01:
+        raise NarrationError("Gemini left the opening outside its semantic timeline. Nothing was rendered. Try again.")
     prior_end = version.source_start
     for beat in beats:
         if beat.source_start < version.source_start or beat.source_end > version.source_end:
-            raise NarrationError("Gemini timed a narration beat outside this clip. Nothing was rendered.")
-        if not 9.0 <= beat.source_end - beat.source_start <= 11.0:
-            raise NarrationError("Gemini did not give a narration beat enough visual time. Nothing was rendered. Try again.")
-        if not 17 <= _word_count(beat.spoken_text) <= 19:
-            raise NarrationError("Gemini did not write enough narration for a full visual beat. Nothing was rendered. Try again.")
-        if beat.source_start < prior_end:
-            raise NarrationError("Gemini overlapped narration beats. Nothing was rendered. Try again.")
-        if beat.source_start - prior_end > 1.25:
-            raise NarrationError("Gemini left an unsupported narration gap. Nothing was rendered. Try again.")
+            raise NarrationError("Gemini timed a semantic interval outside this clip. Nothing was rendered.")
+        if beat.source_start < prior_end - 0.01:
+            raise NarrationError("Gemini overlapped semantic intervals. Nothing was rendered. Try again.")
+        if abs(beat.source_start - prior_end) > 0.01:
+            raise NarrationError("Gemini left an uncovered interval. Nothing was rendered. Try again.")
+        if (
+            beat.kind is NarrationSegmentKind.SPEECH
+            and beat.source_end - beat.source_start > 30.0 + 0.01
+        ):
+            raise NarrationError(
+                "Gemini made one speech interval larger than the bounded voice work unit. "
+                "Nothing was rendered. Try again."
+            )
+        if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE and not beat.visible_action:
+            raise NarrationError(
+                "Gemini did not visibly justify an intentional-silence interval. "
+                "Nothing was rendered. Try again."
+            )
         if _word_count(beat.caption_text) > 9:
             raise NarrationError("Gemini made a caption too dense to read. Nothing was rendered. Try again.")
-        if beat.caption_text and not _is_contiguous_caption_phrase(beat.caption_text, beat.spoken_text):
+        if (
+            beat.kind is NarrationSegmentKind.SPEECH
+            and beat.caption_text
+            and not _is_contiguous_caption_phrase(beat.caption_text, beat.spoken_text)
+        ):
             raise NarrationError("Gemini wrote caption text that is not an exact spoken phrase. Nothing was rendered. Try again.")
         prior_end = beat.source_end
-    if prior_end - version.source_start > clip_duration + 0.001:
-        raise NarrationError("Gemini returned invalid narration timing. Nothing was rendered.")
+    if abs(prior_end - version.source_end) > 0.01:
+        raise NarrationError("Gemini left the closing outside its semantic timeline. Nothing was rendered. Try again.")
 
 
 def _validate_frame_sections(
@@ -1166,8 +1546,8 @@ def _validate_frame_sections(
         if beat.source_start < checked[0].source_start - 0.01 or beat.source_end > checked[-1].source_end + 0.01:
             raise NarrationError("Gemini placed narration outside its labeled visual section. Nothing was rendered. Try again.")
         used.extend(beat.section_ids)
-    # The exact four beat plan may group multiple neighboring source-manifest
-    # sections. It cannot reorder or skip all evidence from any large segment.
+    # Semantic intervals may group multiple neighboring source-manifest
+    # sections. They cannot reorder the durable visual evidence.
     indices = [int(value.removeprefix("section-")) for value in used]
     if indices != sorted(indices):
         raise NarrationError("Gemini described visual sections out of order. Nothing was rendered. Try again.")
@@ -1180,16 +1560,44 @@ def _synthesize_timed_beats(
     *,
     cache: dict[tuple[str, str, str], TTSResult] | None = None,
     budget: TTSRequestBudget | None = None,
+    cancellation_requested: Callable[[], bool] | None = None,
 ) -> tuple[NarrationPlan, bytes, list[TTSResult]]:
-    """Make at most one provider request per exact beat, then correct timing locally."""
+    """Synthesize only speech work units and compose the complete local timeline."""
 
     cache = cache if cache is not None else {}
     budget = budget if budget is not None else TTSRequestBudget()
+    speech_count = sum(
+        beat.kind is NarrationSegmentKind.SPEECH
+        for beat in plan.beats
+    )
+    if budget.work_scaled:
+        budget.maximum = budget.used + speech_count * MAX_TTS_REQUESTS_PER_SPEECH_SEGMENT
     rendered_beats: list[NarrationBeat] = []
     results: list[TTSResult] = []
     for beat in plan.beats:
+        if cancellation_requested is not None and cancellation_requested():
+            raise NarrationError(
+                "The local narration operation was cancelled. Retry to continue from saved work."
+            )
+        if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+            rendered_beats.append(
+                beat.model_copy(
+                    update={
+                        "scheduled_start_seconds": round(
+                            beat.source_start - version.source_start,
+                            6,
+                        ),
+                        "scheduled_end_seconds": round(
+                            beat.source_end - version.source_start,
+                            6,
+                        ),
+                        "alignment_status": NarrationAlignmentStatus.NOT_ATTEMPTED,
+                    }
+                )
+            )
+            continue
         slot_seconds = beat.source_end - beat.source_start
-        target_seconds = slot_seconds - 0.15
+        target_seconds = max(0.1, slot_seconds - 0.15)
         delivery = (
             plan.delivery_instruction
             + f" Deliver this clearly and efficiently within its {target_seconds:.1f}-second screen moment. Use normal conversational pacing with no intro, outro, artificial pauses, rushed delivery, or trailing silence."
@@ -1197,24 +1605,46 @@ def _synthesize_timed_beats(
         cache_key = (beat.spoken_text, plan.voice.value, delivery)
         result = cache.get(cache_key)
         if result is None:
-            if budget.used >= budget.maximum:
+            if budget.maximum is None or budget.used >= budget.maximum:
                 raise NarrationPacingGateError(
                     f"This draft reached its visible limit of {budget.maximum} Gemini voice requests. "
-                    "Nothing else was requested or rendered. Review the saved correction lesson and try again."
+                    "Nothing else was requested or rendered. Review the saved correction lesson and try again.",
+                    [_beat_timing_measurement(item) for item in rendered_beats],
                 )
             result = tts.synthesize(beat.spoken_text, delivery, plan.voice)
             budget.used += 1
             cache[cache_key] = result
         result = _recover_timed_tts(tts, plan, beat, target_seconds, result)
         duration = _pcm_duration(result.pcm)
+        measured_beat = _with_audio_measurements(version, beat, result.pcm)
+        if measured_beat.audible_start_seconds is None:
+            raise NarrationPacingGateError(
+                "Gemini returned a voice segment with no audible samples. Nothing was rendered. Try again.",
+                [
+                    *[_beat_timing_measurement(item) for item in rendered_beats],
+                    _beat_timing_measurement(measured_beat),
+                ],
+            )
         if duration > slot_seconds:
             raise NarrationPacingGateError(
-                f"Gemini narration ran {duration:.1f} seconds for a {slot_seconds:.1f}-second visible screen moment. Nothing was rendered. Try again."
+                f"Gemini narration ran {duration:.1f} seconds for a {slot_seconds:.1f}-second visible screen moment. Nothing was rendered. Try again.",
+                [
+                    *[_beat_timing_measurement(item) for item in rendered_beats],
+                    _beat_timing_measurement(measured_beat),
+                ],
             )
-        rendered_beats.append(beat.model_copy(update={"actual_audio_duration_seconds": round(duration, 3)}))
+        rendered_beats.append(measured_beat)
         results.append(result)
     _validate_actual_audio_flow(version, rendered_beats)
     return plan.model_copy(update={"beats": rendered_beats}), _compose_timed_pcm(version, rendered_beats, results), results
+
+
+def _narration_cancel_requested(store: ProjectStore, project_id: str) -> bool:
+    project = store.load(project_id)
+    return bool(
+        project.active_operation is not None
+        and project.active_operation.cancel_requested
+    )
 
 
 def _recover_timed_tts(
@@ -1224,86 +1654,65 @@ def _recover_timed_tts(
     target_seconds: float,
     initial: TTSResult,
 ) -> TTSResult:
-    """Use only bounded pitch-preserving local timing correction; never request a hidden re-read."""
+    """Validate and retain the exact Gemini PCM; never time-stretch the voice."""
 
-    selected = initial
-    initial_duration = _pcm_duration(initial.pcm)
-    duration = _pcm_duration(selected.pcm)
-    if duration <= target_seconds + 0.10 and abs(duration - target_seconds) <= NATURAL_PACING_TOLERANCE_SECONDS:
-        return selected
-    tempo = duration / target_seconds
-    if not MIN_NATURAL_TEMPO <= tempo <= MAX_NATURAL_TEMPO:
-        return selected
-    return TTSResult(pcm=_pace_pcm(selected.pcm, tempo), usage=selected.usage)
-
-
-def _pace_pcm(pcm: bytes, tempo: float) -> bytes:
-    """Apply a small FFmpeg atempo correction locally; atempo preserves pitch and is never model-controlled."""
-
-    try:
-        result = subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "s16le",
-                "-ar",
-                str(PCM_SAMPLE_RATE),
-                "-ac",
-                str(PCM_CHANNELS),
-                "-i",
-                "pipe:0",
-                "-af",
-                f"atempo={tempo:.5f}",
-                "-f",
-                "s16le",
-                "pipe:1",
-            ],
-            input=pcm,
-            capture_output=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise NarrationError("The local narration pacing check could not run. Nothing was rendered.") from error
-    if result.returncode != 0 or not result.stdout:
-        raise NarrationError("The local narration pacing check failed. Nothing was rendered.")
-    return result.stdout
+    _pcm_duration(initial.pcm)
+    return initial
 
 
 def _validate_actual_audio_flow(version: RevisionVersion, beats: list[NarrationBeat]) -> None:
-    """Reject a natural-sounding segment plan when its returned audio would leave dead air."""
+    """Ensure speech has measured audio and explicit silence never claims it."""
 
-    first_offset = beats[0].source_start - version.source_start
-    if first_offset > 1.0:
-        raise NarrationPacingGateError("The returned narration starts too late. Nothing was rendered. Try again.")
-    last_audio_end = version.source_start
+    measurements = [_beat_timing_measurement(beat) for beat in beats]
     for beat in beats:
+        if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+            if beat.actual_audio_duration_seconds is not None:
+                raise NarrationPacingGateError(
+                    "An intentional-silence interval unexpectedly contains generated voice audio.",
+                    measurements,
+                )
+            continue
         duration = beat.actual_audio_duration_seconds
         if duration is None:
-            raise NarrationPacingGateError("The returned narration timing was unavailable. Nothing was rendered.")
-        audio_end = beat.source_start + duration
-        if beat.source_start - last_audio_end > 1.25:
             raise NarrationPacingGateError(
-                f"The returned narration has a {beat.source_start - last_audio_end:.1f}-second dead-air gap. Nothing was rendered. Try again."
+                "The returned narration timing was unavailable. Nothing was rendered.",
+                measurements,
             )
-        last_audio_end = audio_end
-    if version.source_end - last_audio_end > 2.0:
-        raise NarrationPacingGateError("The returned narration finishes before the video. Nothing was rendered. Try again.")
+        if duration > beat.source_end - beat.source_start + 0.001:
+            raise NarrationPacingGateError(
+                "The returned narration exceeds its semantic speech interval. Nothing was rendered. Try again.",
+                measurements,
+            )
 
 
 def _compose_timed_pcm(version: RevisionVersion, beats: list[NarrationBeat], results: list[TTSResult]) -> bytes:
     frame_bytes = PCM_SAMPLE_WIDTH * PCM_CHANNELS
     total_frames = math.ceil((version.source_end - version.source_start) * PCM_SAMPLE_RATE)
     composed = bytearray(total_frames * frame_bytes)
-    for beat, result in zip(beats, results, strict=True):
+    result_iterator = iter(results)
+    for beat in beats:
+        if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+            continue
+        try:
+            result = next(result_iterator)
+        except StopIteration as error:  # pragma: no cover - protected by the synthesizer
+            raise NarrationPacingGateError(
+                "A generated speech work unit is missing. Nothing was rendered."
+            ) from error
         offset_frames = round((beat.source_start - version.source_start) * PCM_SAMPLE_RATE)
         start = offset_frames * frame_bytes
         end = start + len(result.pcm)
         if end > len(composed):
             raise NarrationPacingGateError("The returned narration exceeds this clip. Nothing was rendered.")
         composed[start:end] = result.pcm
+    try:
+        next(result_iterator)
+    except StopIteration:
+        pass
+    else:  # pragma: no cover - protected by the synthesizer
+        raise NarrationPacingGateError(
+            "Unexpected generated speech audio was returned. Nothing was rendered."
+        )
     return bytes(composed)
 
 
@@ -1312,6 +1721,64 @@ def _pcm_duration(pcm: bytes) -> float:
     if not pcm or len(pcm) % frame_bytes:
         raise NarrationError("Gemini returned invalid narration audio. Nothing was rendered.")
     return len(pcm) / (PCM_SAMPLE_RATE * frame_bytes)
+
+
+def _pcm_audible_bounds(pcm: bytes) -> tuple[float | None, float | None]:
+    """Measure non-zero sample bounds without changing Gemini's returned PCM."""
+
+    _pcm_duration(pcm)
+    samples = array("h")
+    samples.frombytes(pcm)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    first = next((index for index, sample in enumerate(samples) if sample != 0), None)
+    if first is None:
+        return None, None
+    last = next(
+        index
+        for index in range(len(samples) - 1, first - 1, -1)
+        if samples[index] != 0
+    )
+    return first / PCM_SAMPLE_RATE, (last + 1) / PCM_SAMPLE_RATE
+
+
+def _with_audio_measurements(
+    version: RevisionVersion,
+    beat: NarrationBeat,
+    pcm: bytes,
+) -> NarrationBeat:
+    duration = _pcm_duration(pcm)
+    audible_start, audible_end = _pcm_audible_bounds(pcm)
+    scheduled_start = beat.source_start - version.source_start
+    return beat.model_copy(
+        update={
+            "actual_audio_duration_seconds": round(duration, 3),
+            "pcm_duration_seconds": round(duration, 6),
+            "audible_start_seconds": (
+                round(audible_start, 6) if audible_start is not None else None
+            ),
+            "audible_end_seconds": (
+                round(audible_end, 6) if audible_end is not None else None
+            ),
+            "scheduled_start_seconds": round(scheduled_start, 6),
+            "scheduled_end_seconds": round(scheduled_start + duration, 6),
+        }
+    )
+
+
+def _beat_timing_measurement(beat: NarrationBeat) -> dict[str, object]:
+    """Return the sanitized reproducibility fields saved with a timing failure."""
+
+    return {
+        "source_start": beat.source_start,
+        "source_end": beat.source_end,
+        "pcm_duration_seconds": beat.pcm_duration_seconds,
+        "audible_start_seconds": beat.audible_start_seconds,
+        "audible_end_seconds": beat.audible_end_seconds,
+        "scheduled_start_seconds": beat.scheduled_start_seconds,
+        "scheduled_end_seconds": beat.scheduled_end_seconds,
+        "alignment_status": beat.alignment_status.value,
+    }
 
 
 def _caption_token(value: str) -> str:
@@ -1368,6 +1835,8 @@ def _write_subtitles(
             return path
         captions: list[TimedNarrationCaption] = []
         for beat in draft.plan.beats:
+            if beat.kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+                continue
             duration = beat.actual_audio_duration_seconds
             if duration is None:
                 raise NarrationError("The timed narration audio is unavailable. Create a new voice draft before rendering.")
@@ -1382,7 +1851,11 @@ def _write_subtitles(
                     spoken_text=beat.spoken_text,
                     spoken_words=tuple(
                         word
-                        for word in narration_words or []
+                        for word in (
+                            narration_words
+                            if beat.alignment_status is NarrationAlignmentStatus.AVAILABLE_VALIDATED
+                            else []
+                        )
                         if word.end > beat.source_start - version.source_start
                         and word.start < beat.source_start - version.source_start + duration
                     ),
@@ -1431,17 +1904,6 @@ def _next_draft_id(version: RevisionVersion) -> str:
 
 def _word_count(text: str) -> int:
     return len([part for part in text.split() if part])
-
-
-def _max_words(version: RevisionVersion) -> int:
-    return max(MIN_NARRATION_WORDS, min(120, int((version.source_end - version.source_start) * 2.1)))
-
-
-def _min_flow_words(version: RevisionVersion) -> int:
-    """Require enough narrated content to carry a visual sequence rather than end halfway through."""
-
-    duration = version.source_end - version.source_start
-    return max(MIN_NARRATION_WORDS, min(_max_words(version), math.ceil(duration * 1.4)))
 
 
 def _append_warning(project: ProjectState, warning: str) -> None:

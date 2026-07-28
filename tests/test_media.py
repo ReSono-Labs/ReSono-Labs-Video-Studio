@@ -7,7 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from resono_clipper.media import MediaIntakeError, UploadTooLargeError, intake_video
+from resono_clipper.media import (
+    MediaIntakeError,
+    UploadTooLargeError,
+    intake_video,
+    scaled_media_work_timeout,
+)
 
 
 def _runner(*_args, **_kwargs) -> subprocess.CompletedProcess[str]:
@@ -98,3 +103,27 @@ def test_intake_rejects_unreadable_media(tmp_path: Path) -> None:
         intake_video(io.BytesIO(b"fixture"), "sample.mp4", tmp_path, 1024, runner=bad_runner)
 
     assert not (tmp_path / "source.mp4").exists()
+
+
+def test_media_work_timeout_scales_with_duration_but_keeps_a_hard_unit_ceiling() -> None:
+    assert scaled_media_work_timeout(
+        5,
+        seconds_per_media_second=8,
+        minimum_seconds=120,
+    ) == 120
+    assert scaled_media_work_timeout(
+        130,
+        seconds_per_media_second=8,
+        minimum_seconds=120,
+    ) == 1_040
+    assert scaled_media_work_timeout(
+        1_800,
+        seconds_per_media_second=20,
+        minimum_seconds=120,
+    ) == 21_600
+    with pytest.raises(ValueError, match="invalid"):
+        scaled_media_work_timeout(
+            float("inf"),
+            seconds_per_media_second=8,
+            minimum_seconds=120,
+        )

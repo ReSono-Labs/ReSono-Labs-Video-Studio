@@ -90,6 +90,63 @@ def test_image_quality_critic_uses_inline_frames_not_video(tmp_path: Path) -> No
     assert all(part["type"] != "video" for part in options["input"])
 
 
+def test_image_quality_critic_reviews_complete_long_manifest_in_bounded_windows(tmp_path: Path) -> None:
+    calls: list[dict[str, object]] = []
+
+    class FakeInteractions:
+        def create(self, **options):
+            calls.append(options)
+            return SimpleNamespace(output_text=_a_review().model_dump_json(), usage_metadata=None)
+
+    sections = []
+    paths = []
+    for index in range(1, 18):
+        start = float((index - 1) * 8)
+        end = float(index * 8)
+        sections.append(
+            SourceFrameSection(
+                id=f"section-{index:02d}",
+                source_start=start,
+                source_end=end,
+                candidate_start=start,
+                candidate_end=end,
+                sample_source_time=start + 0.5,
+                source_frame_path=f"editorial/frames/clip-01-v1/source-section-{index:02d}.jpg",
+                selection_reason=(
+                    FrameSectionReason.OPENING
+                    if index == 1
+                    else FrameSectionReason.CLOSING
+                    if index == 17
+                    else FrameSectionReason.COVERAGE_SAMPLE
+                ),
+            )
+        )
+        path = tmp_path / f"render-{index:02d}.jpg"
+        path.write_bytes(b"rendered image")
+        paths.append(path)
+    manifest = SourceFrameManifest(
+        schema_version=2,
+        version_id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=0,
+        source_end=136,
+        sections=sections,
+    )
+    critic = GeminiImageQualityCritic(
+        "test-key",
+        "gemini-quality-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(interactions=FakeInteractions()),
+    )
+
+    result = critic.review(manifest, paths, "Review the complete rendered output.")
+
+    assert result.review.grade is QualityGrade.A
+    assert result.review.ready_for_human_approval is True
+    assert len(calls) == 3
+    assert [len(call["input"]) - 1 for call in calls] == [8, 8, 3]
+    assert "section-17" in calls[-1]["input"][0]["text"]
+
+
 def test_quality_review_rejects_a_false_ready_grade() -> None:
     try:
         QualityReview(

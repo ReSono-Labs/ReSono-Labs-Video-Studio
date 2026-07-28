@@ -10,6 +10,7 @@ from typing import Callable, Protocol
 from pydantic import ValidationError
 
 from .config import Settings
+from .media import scaled_media_work_timeout
 from .models import (
     ProjectState,
     ProjectStatus,
@@ -24,7 +25,8 @@ from .projects import ProjectNotFoundError, ProjectStateError, ProjectStore, wri
 
 TRANSCRIPT_FILENAME = "transcript.json"
 TEMPORARY_AUDIO_FILENAME = "transcription.wav"
-FFMPEG_TIMEOUT_SECONDS = 900
+AUDIO_EXTRACTION_SECONDS_PER_MEDIA_SECOND = 2.0
+MIN_AUDIO_EXTRACTION_TIMEOUT_SECONDS = 120
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 ModelFactory = Callable[..., object]
@@ -182,7 +184,13 @@ def load_transcript(project_dir: Path) -> TranscriptDocument:
         raise TranscriptionError("The saved local transcript could not be read safely.") from error
 
 
-def extract_pcm_audio(source_path: Path, audio_path: Path, runner: Runner = subprocess.run) -> None:
+def extract_pcm_audio(
+    source_path: Path,
+    audio_path: Path,
+    *,
+    duration_seconds: float,
+    runner: Runner = subprocess.run,
+) -> None:
     """Create the one temporary 16 kHz mono PCM WAV file used by faster-whisper."""
 
     command = [
@@ -204,8 +212,13 @@ def extract_pcm_audio(source_path: Path, audio_path: Path, runner: Runner = subp
         "pcm_s16le",
         str(audio_path),
     ]
+    timeout_seconds = scaled_media_work_timeout(
+        duration_seconds,
+        seconds_per_media_second=AUDIO_EXTRACTION_SECONDS_PER_MEDIA_SECOND,
+        minimum_seconds=MIN_AUDIO_EXTRACTION_TIMEOUT_SECONDS,
+    )
     try:
-        runner(command, check=True, capture_output=True, text=True, timeout=FFMPEG_TIMEOUT_SECONDS)
+        runner(command, check=True, capture_output=True, text=True, timeout=timeout_seconds)
     except FileNotFoundError as error:
         raise TranscriptionError("FFmpeg is unavailable. Restart the application after installing FFmpeg.") from error
     except subprocess.TimeoutExpired as error:
@@ -275,7 +288,12 @@ class TranscriptionService:
                 transcript = _visual_only_transcript(project)
                 _append_visual_only_warning(project)
             else:
-                extract_pcm_audio(source_path, audio_path, runner=self._runner)
+                extract_pcm_audio(
+                    source_path,
+                    audio_path,
+                    duration_seconds=project.source.duration_seconds,
+                    runner=self._runner,
+                )
                 try:
                     result = self._transcriber.transcribe(audio_path, self._settings.whisper_model)
                 except NoUsableSpeechError:

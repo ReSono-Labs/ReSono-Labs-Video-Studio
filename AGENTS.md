@@ -22,13 +22,14 @@ Do not extend intake, storage, configuration, or the initial page after its phas
 
 At the beginning of every implementation session, read these documents completely in this order:
 
-1. `AGENTS.md`
-2. `SCOPE.md`
-3. `BUILD_PLAN.md`
-4. `TECHNICAL_SPEC.md`
-5. `EDITORIAL_PHASE_TWO.md`
-6. `ACCEPTANCE.md`
-7. `PROGRESS.md`
+1. `GROUNDING-BASELINE.md`
+2. `AGENTS.md`
+3. `SCOPE.md`
+4. `BUILD_PLAN.md`
+5. `TECHNICAL_SPEC.md`
+6. `EDITORIAL_PHASE_TWO.md`
+7. `ACCEPTANCE.md`
+8. `PROGRESS.md`
 
 Do not begin implementation until that reading is complete.
 
@@ -36,23 +37,25 @@ Do not begin implementation until that reading is complete.
 
 Before starting a phase:
 
-1. Read `SCOPE.md` again.
-2. Read the active phase and every earlier phase in `BUILD_PLAN.md`.
-3. For Phases 7–11, reread `EDITORIAL_PHASE_TWO.md` completely; for every phase, reread it when the active subtask can affect editorial review, captions/overlays, audio, research, post drafts, or the revision ledger.
-4. Read the completion notes, evidence, decisions, and context-recheck entries for every earlier phase in `PROGRESS.md`.
-5. Identify the exact unchecked subtask being performed.
-6. Confirm that the subtask is in scope and does not violate a non-goal.
+1. Read `GROUNDING-BASELINE.md` again.
+2. Read `SCOPE.md` again.
+3. Read the active phase and every earlier phase in `BUILD_PLAN.md`.
+4. For Phases 7–11, reread `EDITORIAL_PHASE_TWO.md` completely; for every phase, reread it when the active subtask can affect editorial review, captions/overlays, audio, research, post drafts, or the revision ledger.
+5. Read the completion notes, evidence, decisions, and context-recheck entries for every earlier phase in `PROGRESS.md`.
+6. Identify the exact unchecked subtask being performed.
+7. Confirm that the subtask is in scope, complies with the approved grounding baseline, and does not violate a non-goal.
 
 After finishing a phase:
 
 1. Run the phase exit checks from `BUILD_PLAN.md`.
 2. Record commands, test results, and material decisions in `PROGRESS.md`.
-3. Read `SCOPE.md` again.
-4. Go back through the active phase and every prior phase in `BUILD_PLAN.md`.
-5. Reread `EDITORIAL_PHASE_TWO.md` when the active phase is 7–11 or touched editorial behavior.
-6. Go back through the completion evidence for every prior phase in `PROGRESS.md`.
-7. Compare the implemented repository against the goal, in-scope list, non-goals, and simplicity constraints.
-8. Record the completed Context Recheck in `PROGRESS.md`.
+3. Read `GROUNDING-BASELINE.md` again.
+4. Read `SCOPE.md` again.
+5. Go back through the active phase and every prior phase in `BUILD_PLAN.md`.
+6. Reread `EDITORIAL_PHASE_TWO.md` when the active phase is 7–11 or touched editorial behavior.
+7. Go back through the completion evidence for every prior phase in `PROGRESS.md`.
+8. Compare the implemented repository against the approved grounding baseline, goal, in-scope list, non-goals, and simplicity constraints.
+9. Record the completed Context Recheck in `PROGRESS.md`.
 
 The next phase must not start until this phase gate is complete.
 

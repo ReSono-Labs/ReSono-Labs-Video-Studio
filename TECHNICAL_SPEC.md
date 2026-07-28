@@ -284,7 +284,7 @@ Project status continues to protect the single running operation, but the UI mus
 
 A multi-clip draft request owns the existing operation lock once and invokes the existing candidate narration workflow sequentially. It must not create parallel Gemini, TTS, FFmpeg, or export work. A failure is recorded against the active candidate; completed drafts remain available and unstarted candidates remain retryable.
 
-`project.json` also contains one optional `active_operation` and one optional local draft queue. `active_operation` records an opaque operation ID, operation kind, stage, milestone, started/heartbeat timestamps, completed/total work counts, current candidate ID, and safe retry/provider-failure information. It is updated atomically at meaningful stage boundaries and at a bounded interval during long work. The draft queue records candidate IDs and per-item states only; it is not an external queue service. Browser polling observes these records but never owns them.
+`project.json` also contains one optional `active_operation` and one optional local draft queue. `active_operation` records an opaque operation ID, operation kind, stage, milestone, started/heartbeat timestamps, completed/total work counts, the current bounded unit, current candidate ID, a durable cooperative-cancel flag, and safe retry/provider-failure information. It is updated atomically at meaningful stage and work-unit boundaries and at a bounded interval during long work. The draft queue records candidate IDs and per-item states only; it is not an external queue service. Browser polling observes these records but never owns them. Cancellation finishes the current bounded unit, preserves validated artifacts, and makes the operation retryable from saved work.
 
 Each candidate must contain:
 
@@ -333,6 +333,7 @@ All routes are under one FastAPI application.
 | `PATCH` | `/api/projects/{id}/candidates/{candidate_id}` | Change decision and/or bounded start/end values |
 | `POST` | `/api/projects/{id}/render` | Render only candidates whose decision is `keep` |
 | `POST` | `/api/projects/{id}/retry` | Retry the failed current stage without discarding completed stages |
+| `POST` | `/api/projects/{id}/operation/cancel` | Persist a cooperative stop request; finish the current bounded unit and retain completed work |
 | `GET` | `/media/{id}/{path}` | Serve only resolved files inside that project’s preview/output allowlist |
 
 The following routes are planned only for Phases 7–10. They remain part of the same FastAPI application and must not be added early:
@@ -421,7 +422,7 @@ Do not add speaker diarization in version 1.
    - approximately 2.5 Mbps video and 128 kbps audio
 2. Upload the analysis proxy through the Gemini File API.
 3. Wait for the remote file to become active with an explicit timeout.
-4. Send the proxy, transcript, user request, score definitions, duration constraints, and response schema to `RESONO_GEMINI_MODEL` through the Gemini Interactions API.
+4. Send the proxy, bounded ordered transcript evidence, user request, score definitions, outcome-driven duration policy, and response schema to `RESONO_GEMINI_MODEL` through the Gemini Interactions API. When the transcript does not fit one bounded request, locally create timestamp-preserving ordered evidence windows and aggregate only validated source-time results.
 5. Request every strong, non-duplicative candidate supported by the source and saved strategy. Do not request or fill a fixed quota.
 6. Require timestamps in seconds and integer dimension scores from 0–5.
 7. Validate the response with Pydantic.
@@ -481,19 +482,19 @@ For each validated candidate:
 4. Prefer punctuation boundaries or a silence of at least 300 ms.
 5. The start may extend backward by at most three seconds to avoid beginning mid-sentence.
 6. The end may extend forward by at most three seconds to finish a thought.
-7. Keep final duration between 20 and 60 seconds.
-8. Reject candidates with no aligned words or incoherent transcript fragments.
+7. Require a finite positive contiguous interval fully contained in the source. Do not impose a universal minimum, maximum, or preferred output duration.
+8. Require the interval to preserve the complete source-supported thought or visual sequence selected for the saved goal. Reject speech candidates with no aligned words or incoherent transcript fragments.
 9. When two candidates overlap by more than 60% of the shorter candidate, keep the higher-scoring candidate.
 10. Sort by overall score and retain every candidate left after validation and overlap removal.
 
 Compute `overall` locally as the arithmetic mean of the seven dimensions, rounded to two decimals. Do not accept an AI-supplied overall score.
 
-User adjustments must remain within the source duration, remain at least 20 seconds long, remain at most 60 seconds long, and snap to the nearest known word boundary before rendering.
+User adjustments must remain finite, ordered, positive, contiguous, and within the source duration. When words exist, adjustments snap to the nearest known word boundary before rendering. Visual-only adjustments retain locally validated numeric boundaries. No universal output-duration rule is applied.
 
 ### Stage 5: Scene and Framing Analysis
 
 1. Detect scene cuts with PySceneDetect within each candidate.
-2. Sample frames at four frames per second within each scene for MediaPipe face detection.
+2. Partition each candidate into consecutive work windows of at most 30 seconds, then detect scenes and analyze face position within one window at a time. Sampling retains the existing four-frames-per-second quality target. Each completed window advances the durable current-unit, completed-unit, and heartbeat record; cancellation is observed before the next window.
 3. A dominant face requires:
    - detection confidence of at least 0.60,
    - exactly one qualifying face in at least 70% of sampled frames,
@@ -560,6 +561,8 @@ For every candidate:
 
 Record the exact FFmpeg arguments in the project log without exposing secrets.
 
+FFmpeg work limits scale with the media interval and retain a six-hour hard safety ceiling: preview render is `max(120, ceil(duration × 8))` seconds and full-resolution render is `max(120, ceil(duration × 12))` seconds. Local audio extraction uses `max(120, ceil(duration × 2))`; analysis and editorial proxy creation use `max(120, ceil(duration × 4))`. Remote Gemini file processing starts at 300 seconds and scales at two seconds per source-media second up to one hour. These are work-unit safety limits, not output-duration eligibility rules. ffprobe remains a short validation unit and must verify the rendered duration within 0.10 seconds before publication.
+
 ### Stage 8: Review and Full Export
 
 - The user reviews previews and marks candidates Keep or Reject.
@@ -584,7 +587,7 @@ The Phase 7 local model/ledger/mapping portion of this stage is implemented unde
    - interior note → candidate proxy;
    - requested start/end expansion → original source interval from the minimum candidate/note source time minus 5 seconds through the maximum candidate/note source time plus 5 seconds;
    - `remove_second_half` → candidate context and a request for one earlier contiguous end.
-8. Clamp context to source duration, reject a requested original-context proxy above 120 seconds with a user-facing narrowing request, and record exactly which context bounds were used in the next revision request record.
+8. Clamp context to source duration and split context longer than 120 seconds into deterministic ordered proxy windows. Each provider window remains no longer than 120 seconds, but the windows must collectively cover the complete requested context with validated continuity. Record every exact context bound used in the next revision request record.
 
 ### Stage 10: Bounded Editorial Analysis and Local Revision
 
@@ -594,7 +597,7 @@ This stage is implemented in Phase 9. Gemini does not receive a shell, desktop, 
 2. Produce that proxy locally; omit source audio where absent and do not upload the full original unless a future explicitly approved scope change requires it.
 3. Upload the proxy through the same Gemini Files lifecycle used for Phase One, request strict structured output, and delete the remote file in `finally` after success or failure.
 4. Send: source hash, candidate/version ID, exact uploaded source interval, ready notes, relevant aligned transcript words when available, editorial brief, and the response schema from `EDITORIAL_PHASE_TWO.md`.
-5. Accept only `approve_as_is`, `adjust_contiguous_range`, or `needs_user_clarification` and only a single contiguous 20–60 second source range contained in the uploaded context.
+5. Accept only `approve_as_is`, `adjust_contiguous_range`, or `needs_user_clarification` and only one finite positive contiguous source range contained in the complete ordered uploaded context. Do not impose a universal output-duration range.
 6. Require source-time evidence for every boundary and overlay. If the source is visual-only, reject `spoken_captions`; if it has no audio, reject any audio operation other than `none`.
 7. Reject unsupported effect, B-roll, music, publication, or untyped tool-execution request before rendering runs. Natural narration is a separate Phase 10A contract, not an implicit plan field.
 8. Record the sanitized validated plan as a new ledger version, render a new 540×960 preview locally, then wait for human approval. Never overwrite a parent preview or original candidate.
@@ -615,7 +618,7 @@ This is the active Phase 10A slice. It is intentionally a separate artifact from
 1. The local service creates a compact frame manifest from the selected source interval before the director request. It contains only locally extracted source screenshots at meaningful visual changes, each with a stable section key and exact source/candidate time. The local UI discloses that those images, the local brief, selected notes, and optional research choice—not the source or preview video—are sent to Gemini.
 2. The director request uses a current Gemini thinking model and strict JSON. When the user enabled `grounded_research_enabled`, it also enables Gemini `google_search`; otherwise no web research tool is attached.
 3. The director output is a frame-labelled `NarrationPlan`: exact text, one delivery instruction, named built-in voice, concise treatment rationale, source evidence for every factual proposition, and one logical treatment section per manifest section. Each section names the source-frame key, source time range, visible action it observed, narration/caption intent, and safe placement. It may not return thought content, code, filesystem paths, FFmpeg filters, links to media, a voice clone, music, a transcript, or unsupported product claims.
-4. Script validation enforces: 12–`floor(clip_seconds * 2.1)` words, 600 characters maximum, no speaker impersonation, no unsupported factual claim, source-evidence coverage, current-research citation coverage, and estimated narration duration that leaves at least 10% of the clip free. If it fails, nothing is rendered.
+4. This original single-script contract remains readable for historical drafts only. New duration-agnostic drafts use Stage 12B semantic segments. Each bounded provider request has a strict payload limit, but no total script word/character cap may reject an otherwise valid complete output. All speech still requires no speaker impersonation, no unsupported factual claim, source-evidence coverage, and current-research citation coverage when used.
 5. The TTS request is sent to `RESONO_GEMINI_TTS_MODEL` with a built-in allow-listed voice and the exact script/delivery instruction. The client writes returned 24 kHz 16-bit mono PCM as a local WAV using the standard library. It never stores the API key, a remote audio ID, hidden reasoning, or a provider interaction identifier in project files.
 6. FFmpeg creates a separate 540×960 narrated preview. A silent source gets narration as its sole audio stream. A source with audio gets the existing track trimmed and ducked under narration; no music is added. The source video and parent preview remain unchanged.
 7. The user can play the WAV, read/edit-or-reject the exact script, play the narrated preview, view citations/evidence, read the saved pre-render learning record when a correction occurred, generate another draft, or click `Use this voice`. Only that approval creates a 1080×1920 narrated final output.
@@ -623,13 +626,21 @@ This is the active Phase 10A slice. It is intentionally a separate artifact from
 
 ### Stage 12B: Timed Narration and Caption Treatment
 
-This user-authorized Phase 10B1 slice replaces the single free-running narration contract for new drafts. Local code first builds a source-frame manifest from meaningful visual changes in the bounded clip. Gemini sees those labeled images, not the clip video, and returns exactly four validated beats of 9–11 seconds and 17–19 spoken words. A beat contains an absolute source interval, matching manifest section key, concise visible-action label, exact spoken text, optional exact caption phrase, one highlighted term when text is used, a `top` or `bottom` safe placement, and one declared caption mode: `none`, `phrase`, `word_sequence`, or `hold_to_beat_end`. The local service rejects a plan unless it starts within one second of the clip opening, reaches the final two seconds, contains no unrecorded silence gap above 1.25 seconds, and ties every beat to its manifest section and visible source range.
+This user-authorized correction supersedes the fixed four-beat contract for every new draft. Local code first builds a complete source-frame manifest, exposes it to Gemini through bounded ordered windows, and aggregates only validated window results. Every provider timing field declares `timebase: "candidate_relative"`; absolute source time is derived locally as `version.source_start + candidate_time`. Numeric range must never be used to guess a timebase.
 
-The service sends each beat to the selected allow-listed built-in Gemini TTS voice separately, requiring the returned audio to fit inside that beat’s visual interval. It performs all text/duration checks before TTS and makes at most one initial TTS request per beat. Accepted beat audio is cached by exact text, voice, and delivery direction so an unchanged beat is reused after a plan correction. A remaining small (0.82–1.18×), pitch-preserving local FFmpeg `atempo` correction and bounded silence placement are allowed; an automatic second read of the same beat is not. The UI discloses the per-draft request budget, and local code stops before a correction would exceed it. If a source-plan validator or measured pacing gate still rejects the plan, the service uses the completed Gemini Interaction as an active correction session: `previous_interaction_id` provides the prior screenshots and plan without resending them, and the correction request sends only the exact local error. Gemini must explain why its previous plan failed, write the reusable upfront instruction that would have prevented it, and supply a full revised plan. This is capped at two corrections; each record is saved under `editorial/narration-corrections/` without a provider ID or private thought trace. A new model later receives this saved handoff record plus the manifest rather than an expired remote session. The service composes accepted PCM locally at the approved offsets and never stretches the source video to hide a timing error. The local ASS renderer creates a versioned caption track with the documented clean sans-serif treatment, two-line limit, high contrast, and restrained keyword emphasis. It uses local word alignment to execute the caption mode deterministically: no event for `none`; the exact phrase only while its words are spoken for `phrase`; individual exact words at their measured boundaries for `word_sequence`; and the exact phrase from its spoken start to that beat’s measured audio end for `hold_to_beat_end`. If local alignment is unavailable, script-word position inside the measured beat supplies the same bounded timing; it never silently pins text across an entire beat. The user reviews the exact beat plan, WAV, captioned preview, and only then may approve a 1080×1920 output.
+Gemini returns a variable ordered sequence of semantic timeline segments. A `speech` segment contains a candidate-relative visual interval, matching manifest section keys, concise visible-action label, exact spoken text, optional exact caption phrase, one highlighted term when text is used, safe placement, and one caption mode: `none`, `phrase`, `word_sequence`, or `hold_to_segment_end`. An `intentional_silence` segment contains the interval, matching visible evidence, and the reason speech would harm that moment. The combined segments must cover the candidate from zero through its exact duration without overlap or uncovered time. There is no fixed segment count, segment duration, word quota, opening tolerance, closing tolerance, or global silence-gap threshold.
+
+The service sends each speech segment to the selected allow-listed built-in Gemini TTS voice as one bounded semantic request per plan attempt. The request allowance scales with validated speech work units, while the planning repair loop remains capped at two correction turns and is disclosed. Accepted PCM is cached by exact text, voice, and delivery direction so an unchanged segment is reused. Before scheduling, local code records exact PCM duration from decoded bytes and measures audible start/end. Neither the returned Gemini PCM nor the source video is time-stretched to conceal a timing error.
+
+If a plan validator or measured pacing gate rejects the result, the active Gemini interaction receives the exact sanitized conflict and must return a concise explanation, one reusable better upfront instruction, and a complete replacement semantic plan. This remains capped at two correction turns per explicit user action and never persists a provider ID or private thought trace. Local code composes accepted PCM at the validated candidate-relative offsets and records scheduled start/end plus explicit silence coverage.
+
+The ASS renderer uses the existing clean sans-serif treatment, two-line limit, high contrast, and restrained emphasis. `word_sequence` is permitted only when Faster Whisper alignment of the exact generated text to the finished Gemini PCM passes validation. Without validated word alignment, `phrase` and `hold_to_segment_end` use the measured full speech interval; the renderer must not fabricate evenly divided word timing. The user reviews the semantic plan, measured WAV, captioned preview, and only then may approve a versioned 1080×1920 output.
 
 #### Source Frame Manifest Contract
 
-The short’s original source video stays local. Before an editorial plan, a direct local frame extractor builds `editorial/frame-manifests/<version_id>.json` and stores its JPEGs in `editorial/frames/<version_id>/`. It partitions the selected interval into up to eight ordered sections. The extractor always includes the opening and closing; it supplements them first with locally detected meaningful visual changes and then with evenly spaced samples only when a long gap would otherwise be unrepresented. It does not call Gemini and does not make a claim that a local scene change is a semantic edit.
+The selected source video stays local. Before an editorial plan, a direct local frame extractor builds a versioned `editorial/frame-manifests/<version_id>.json` and stores its JPEGs in `editorial/frames/<version_id>/`. It partitions the complete selected interval into as many ordered sections as meaningful visual changes and coverage require. The extractor always includes the opening and closing; it supplements them with locally detected changes and coverage samples so no long interval is silently unrepresented. It does not call Gemini and does not claim that a local scene change is a semantic edit.
+
+Provider input is separately bounded: the complete local manifest is divided into ordered request windows of no more than the approved per-request image/context limits. Adjacent windows retain a stable overlap anchor or equivalent deterministic continuity proof. Aggregation rejects missing, duplicated, reordered, hash-mismatched, or out-of-range windows. The local manifest, not Gemini session state, is the durable complete record.
 
 Each manifest section has this durable shape:
 
@@ -647,7 +658,7 @@ Each manifest section has this durable shape:
 }
 ```
 
-Gemini’s first image-only director pass fills `visible_action` and associates every treatment/narration beat with manifest section IDs. Local code derives the complete ordered overlapping-section list from Gemini’s chosen source-time range, then validates source-time containment and rejects an unknown section reference. This preserves model visual judgment while keeping complete evidence bookkeeping deterministic. The saved manifest is then read by the renderer, the image critic, a later retry, and the UI; it never requires re-uploading or re-ingesting the original clip just to recover the visual sequence.
+Gemini’s bounded image-only director passes fill `visible_action` and associate every semantic timeline segment with manifest section IDs in candidate-relative time. Local code derives the complete ordered overlapping-section list, converts to source time locally, validates containment, and rejects an unknown section reference. The saved manifest is then read by the renderer, the image critic, a later retry, and the UI; it never requires re-uploading or re-ingesting the original clip merely to recover the visual sequence.
 
 ### Stage 12C: Auditable Single Visual Review
 
@@ -657,7 +668,7 @@ This is the user-authorized Phase 10B2 slice. It is one image-based quality revi
 
 The critic receives the persisted manifest’s visible-action labels and corresponding output screenshots once. The paths and review JSON are stored below `editorial/quality/<version_id>/<draft_id>/attempt-1/`; `revisions.json` stores the safe relative review path, grade, readiness, and summarized findings. A later user-requested review is a new independent single review; it does not continue or trigger a prior run.
 
-An A recommendation is allowed only when no critical finding remains and every visual rubric score is at least 4/5. It is still only a recommendation: final export requires the existing explicit human approval. The local validator rejects a critique whose evidence lies outside the preview, whose lesson is absent after a failure, or whose correction requests a prohibited capability. The review always stops after one critique and records its grade, failure, why it mattered, suggested next change, and reusable instruction. Audio duration, beat coverage, and media integrity are validated locally from the rendered media facts; the image critic must not claim it heard or judged voice quality. It cannot retry, regenerate, render, self-export, publish, create B-roll, make fake test images, add music, clone a voice, or access an arbitrary tool.
+An A recommendation is allowed only when no critical finding remains and every visual rubric score is at least 4/5. It is still only a recommendation: final export requires the existing explicit human approval. The local validator rejects a critique whose evidence lies outside the preview, whose lesson is absent after a failure, or whose correction requests a prohibited capability. The review always stops after one critique and records its grade, failure, why it mattered, suggested next change, and reusable instruction. Audio duration, complete semantic timeline coverage, and media integrity are validated locally from the rendered media facts; the image critic must not claim it heard or judged voice quality. It cannot retry, regenerate, render, self-export, publish, create B-roll, make fake test images, add music, clone a voice, or access an arbitrary tool.
 
 ### Stage 13: Gemini Agent Loop and Local Tool Registry
 
@@ -701,8 +712,8 @@ This stage is implemented only in Phase 11 after human approval of an editorial 
 - On server startup, convert any stale `analyzing` or `rendering` state left by an interrupted process to `failed` with a retryable interruption message.
 - Logs may include stack traces locally but must not include `GEMINI_API_KEY`.
 - Network errors receive at most two retries with short backoff.
-- FFmpeg and ffprobe calls have explicit timeouts.
-- Canceling or closing the browser does not corrupt project JSON.
+- FFmpeg, ffprobe, transcription, provider polling, and render calls have explicit per-unit or work-scaled timeouts. A timeout is a safety control for a bounded observable unit; no fixed whole-job deadline may reject a healthy job solely because the selected output is long.
+- Closing the browser does not corrupt project JSON. A user cancellation request is durable, takes effect after the current bounded unit, preserves validated work, and produces a retryable operation.
 - Restarting the local server makes existing projects accessible by ID; no project-list dashboard is required.
 - A Phase Two failure preserves the parent revision, saved notes, validated ledger entries, and current source. It never destroys prior previews or reruns a remote request merely because the page reloads.
 

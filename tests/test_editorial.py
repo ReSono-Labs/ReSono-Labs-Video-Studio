@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from resono_clipper.editorial import EditorialError, EditorialLedgerService
+from resono_clipper.editorial import EditorialError, EditorialLedgerService, context_windows
 from resono_clipper.models import (
     CandidateDecision,
     ClipCandidate,
@@ -134,8 +134,11 @@ def test_candidate_time_mapping_and_context_selection_are_bounded(settings) -> N
     assert (source_context.source_start, source_context.source_end) == (1, 55)
 
     too_wide_note = earlier_note.model_copy(update={"source_time": 200})
-    with pytest.raises(EditorialError, match="more than 120 seconds"):
-        service.select_context(version, [too_wide_note], 300)
+    complete_context = service.select_context(version, [too_wide_note], 300)
+    windows = context_windows(complete_context)
+    assert (complete_context.source_start, complete_context.source_end) == (5, 205)
+    assert [(window.source_start, window.source_end) for window in windows] == [(5, 125), (120, 205)]
+    assert all(window.duration_seconds <= 120 for window in windows)
 
 
 def test_local_notes_persist_update_and_delete_without_media_work(settings) -> None:

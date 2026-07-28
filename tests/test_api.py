@@ -6,7 +6,15 @@ from fastapi.testclient import TestClient
 
 from resono_clipper.app import create_app
 from resono_clipper.media import UploadTooLargeError
-from resono_clipper.models import CandidateDecision, ClipCandidate, ScoreDimensions
+from resono_clipper.models import (
+    ActiveOperation,
+    CandidateDecision,
+    ClipCandidate,
+    OperationKind,
+    ProjectStatus,
+    ScoreDimensions,
+    Stage,
+)
 from resono_clipper.projects import ProjectStore
 
 from .conftest import project_state, source_info
@@ -59,6 +67,58 @@ def test_project_home_lists_safe_local_summaries(settings) -> None:
     ]
 
 
+def test_active_operation_cancel_endpoint_only_sets_a_durable_cooperative_request(settings) -> None:
+    store = ProjectStore(settings)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+        project = project_state(project_id)
+        project.status = ProjectStatus.RENDERING
+        project.active_stage = Stage.PREVIEW
+        project.active_operation = ActiveOperation(
+            id="b" * 12,
+            kind=OperationKind.ANALYSIS,
+            stage=Stage.PREVIEW,
+            milestone="Rendering bounded preview work",
+            total_units=5,
+            current_unit="clip-01 framing window 2/4",
+        )
+        store.save(project)
+        response = client.post(f"/api/projects/{project_id}/operation/cancel")
+
+    assert response.status_code == 202
+    operation = response.json()["active_operation"]
+    assert operation["cancel_requested"] is True
+    assert operation["current_unit"] == "clip-01 framing window 2/4"
+    assert store.load(project_id).status is ProjectStatus.RENDERING
+
+
+def test_active_operation_cancel_rejects_an_already_stopped_retryable_operation(settings) -> None:
+    store = ProjectStore(settings)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+        project = project_state(project_id)
+        project.status = ProjectStatus.FAILED
+        project.active_stage = Stage.PREVIEW
+        project.active_operation = ActiveOperation(
+            id="b" * 12,
+            kind=OperationKind.ANALYSIS,
+            stage=Stage.PREVIEW,
+            milestone="Interrupted — retry continues from saved work.",
+            retryable=True,
+        )
+        store.save(project)
+        response = client.post(f"/api/projects/{project_id}/operation/cancel")
+
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "The local operation is not running. Use retry to continue from saved work."
+    )
+
+
 def test_planning_failure_persists_only_a_safe_provider_category(settings, monkeypatch) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     store = ProjectStore(settings)
@@ -94,7 +154,7 @@ def test_narration_api_exposes_disclosure_draft_and_approval_actions(settings) -
                 source_end=50.0,
                 duration_seconds=40.0,
                 use_current_research=request.use_current_research,
-                tts_request_budget=8,
+                tts_requests_per_speech_segment=1,
             )
 
         def begin(self, project_id, candidate_id, request):
@@ -139,7 +199,7 @@ def test_narration_api_exposes_disclosure_draft_and_approval_actions(settings) -
     assert disclosure.status_code == 200
     assert disclosure.json()["version_id"] == "clip-01-v1"
     assert disclosure.json()["use_current_research"] is True
-    assert disclosure.json()["tts_request_budget"] == 8
+    assert disclosure.json()["tts_requests_per_speech_segment"] == 1
     assert draft.status_code == 202 and draft.json()["id"] == "abcdef123456"
     assert approval.status_code == 202 and approval.json()["id"] == "abcdef123456"
     assert learning.status_code == 200 and learning.json()["outcome"] == "accepted_for_render"
@@ -307,6 +367,18 @@ def test_local_editorial_api_persists_notes_and_serves_the_source(settings) -> N
     assert disclosure.json()["context_kind"] == "candidate"
     assert disclosure.json()["source_start"] == 10
     assert disclosure.json()["source_end"] == 50
+    assert disclosure.json()["window_count"] == 1
+    assert disclosure.json()["max_window_seconds"] == 120
+    assert disclosure.json()["windows"] == [
+        {
+            "id": "context-window-0001-of-0001",
+            "index": 1,
+            "count": 1,
+            "source_start": 10,
+            "source_end": 50,
+            "duration_seconds": 40,
+        }
+    ]
     assert history.status_code == 200
     assert history.json()["notes"][0]["text"] == "Open with the property reveal."
     assert updated.status_code == 200

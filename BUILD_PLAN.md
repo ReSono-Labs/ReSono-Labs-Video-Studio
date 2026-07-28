@@ -498,7 +498,9 @@ Focused authorization update — 2026-07-23:
 
 The user explicitly directed the build to skip to the visual/audio timing treatment: Gemini must visually inspect the clip, create audio that follows the actual screen sequence from start to finish, and produce clean timed text overlays. This authorizes the narrow Phase 10B1 slice below. It does not authorize an arbitrary effects system, raw tool access, music, voice cloning, publishing, or the remaining Phase 10B/10C work.
 
-### Phase 10B1 — Timed narration and clean caption treatment (active)
+### Phase 10B1 — Timed narration and clean caption treatment (historical fixed-beat implementation; superseded for new drafts)
+
+The checked and unchecked items in this subsection preserve the exact state of the earlier fixed-beat work. They are not active authorization. The 2026-07-28 duration-agnostic correction below owns all new narration implementation and acceptance work.
 
 Subtasks:
 
@@ -622,6 +624,115 @@ Mandatory phase gate:
 - [ ] Reread `EDITORIAL_PHASE_TWO.md`
 - [ ] Reread all prior completion/context notes in `PROGRESS.md`
 - [ ] Record a no-drift Context Recheck
+
+### User-Approved Duration-Agnostic Gemini Correction — 2026-07-28
+
+Authority: owner-approved `GROUNDING-BASELINE.md` candidate `GB-DA-001-v0.2`, implementation plan `DAIP-001-v0.2`, and build contract `DABC-001-v0.2`.
+
+Goal: remove universal output-duration assumptions while preserving the existing 30-minute source maximum, Gemini-only synthetic voice, bounded provider work, deterministic local execution, source preservation, versioning, and human approval. Historical records above truthfully describe the old fixed 20–60-second/four-beat implementation; they do not control new drafts after this correction passes.
+
+No later unrelated Phase 10 or deferred UI work may begin to make this correction appear complete. Complete these phases in order:
+
+#### Phase DA-A — Propagate the approved contract (active)
+
+- [x] Record owner approval of `OC-01` through `OC-05` and freeze the three `v0.2` planning documents.
+- [x] Embed the complete Phase 03 build prompt in every duration-agnostic planning document.
+- [x] Make `GROUNDING-BASELINE.md` the first mandatory project read in `AGENTS.md`.
+- [x] Update `SCOPE.md` first with outcome-driven contiguous output duration, Gemini-only voice, explicit candidate-relative timing, semantic speech/silence intervals, and bounded scalable work units.
+- [x] Update `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `EDITORIAL_PHASE_TWO.md`, `ACCEPTANCE.md`, README/docs, and `PROGRESS.md` so no active target contract requires 20–60 seconds, exactly four 9–11-second beats, a 1.25-second silence threshold, one eight-section manifest, or one 120-second whole-output context.
+- [x] Run a cross-document contradiction scan and review the complete documentation diff against the approved grounding candidate.
+- [x] Record the completed DA-A context recheck and exact DA-B build-entry state in `PROGRESS.md` and `DURATION-AGNOSTIC-BUILD-CONTRACT.md`.
+
+Exit checks:
+
+- The active governing/public target describes any positive contiguous output interval within the source.
+- Fixed provider payload, retry, timeout, and window limits remain explicit safety controls but cannot cap final output duration.
+- Gemini remains the only synthetic voice and no document promises provider-native generated-word timestamps.
+
+#### Phase DA-B — Version timebase and persistence contracts
+
+- [x] Add an explicit candidate-relative provider timebase and deterministic local source-time conversion.
+- [x] Add backward-readable versioned manifest, narration, schedule, and failure records without rewriting prior artifacts.
+- [x] Persist PCM duration, audible bounds, scheduled bounds, and alignment result. Explicit intentional-silence coverage remains a DA-E semantic-timeline field because the fixed-beat runtime has no truthful silence record yet.
+- [x] Add nonzero-source-offset, missing/unknown-timebase rejection, legacy-read, and complete failure-evidence tests. Mixed per-segment timebases are structurally impossible because one strict plan-level timebase controls every returned segment.
+
+Exit checks:
+
+- No numeric-range heuristic infers whether provider time is absolute or relative.
+- Existing saved projects remain readable and unchanged.
+
+#### Phase DA-C — Remove final-output duration gates
+
+- [x] Remove universal 20–60-second rules from Gemini selection, deterministic correction, manual review, and editorial revision.
+- [x] Validate only finite ordered positive contiguous ranges contained in the source, plus evidence and complete speech/visual boundaries.
+- [x] Window or compact long transcript evidence with deterministic source-time coverage.
+- [x] Remove fixed-duration UI/error language and add short, 65-second, 130-second, and 1,800-second structural tests.
+
+Exit checks:
+
+- No active selection, review, or revision path contains a universal output-duration constant.
+- Invalid, reversed, non-finite, out-of-source, or invented fallback candidates still fail.
+
+#### Phase DA-D — Scale visual and editorial evidence
+
+- [x] Build a complete local manifest whose section count follows meaningful changes and coverage needs rather than a global eight-section maximum.
+- [x] Expose the manifest and long transcript/editorial context through bounded ordered windows with stable overlap and aggregation validation.
+- [x] Treat the existing 120-second context limit as a per-window safety limit, never a whole-output rejection.
+- [x] Add complete-coverage, missing/duplicate/reordered/hash-mismatch, restart-reconstruction, and fake-provider payload tests.
+
+Exit checks:
+
+- A greater-than-120-second fixture is covered completely across bounded requests.
+- No request silently drops later sections or treats remote provider context as durable memory.
+
+#### Phase DA-E — Replace fixed beats with semantic Gemini narration
+
+- [x] Replace exactly four fixed narration beats with a variable ordered sequence of candidate-relative semantic speech and explicit intentional-silence intervals.
+- [x] Generate every speech interval with the selected allow-listed Gemini voice in bounded semantic chunks.
+- [x] Measure exact PCM duration and audible bounds before scheduling; reuse unchanged accepted PCM during a correction.
+- [x] Use existing local Faster Whisper only to validate optional word-level alignment; use a truthful phrase-level measured fallback or reject word choreography when alignment fails.
+- [x] Compose deterministic complete coverage locally and reject overlaps, uncovered intervals, out-of-evidence speech, empty PCM, or exceeded work-unit budget.
+
+Exit checks:
+
+- Short, approximately 65-second, and greater-than-120-second fixtures support variable segment counts.
+- Intentional silence is valid only when explicit and visually justified; unplanned gaps fail regardless of length.
+- Final composed audio duration equals candidate duration without stretching the source.
+
+#### Phase DA-F — Scale framing, rendering, progress, and timeouts
+
+- [x] Convert duration-correlated scene/face analysis and rendering into bounded observable work units while preserving the existing safe crop/fallback behavior.
+- [x] Replace fixed whole-job failure deadlines with per-unit or work-scaled safety limits and durable heartbeat/progress.
+- [x] Preserve the one-operation lock, atomic versioned artifacts, cancellation/retry safety, source hash verification, and human approval.
+- [x] Add slow-unit, stalled-unit, long-healthy-job, resume, cancel, and output-integrity tests.
+
+Exit checks:
+
+- A healthy long job does not fail merely because it exceeds the old whole-operation deadline.
+- A truly stalled work unit still terminates safely and records a retryable failure.
+
+#### Phase DA-G — Integration and compatibility
+
+- [x] Run the full deterministic suite, compile checks, JavaScript syntax check, and focused legacy-project compatibility tests.
+- [x] Prove short, nonzero-offset, approximately 65-second, greater-than-120-second, maximum-source structural, alignment-failure, explicit-silence, and stalled-operation cases.
+- [x] Verify source/prior-artifact hashes and a clean rollback comparison with commit `b627770`.
+
+Exit checks:
+
+- Every deterministic acceptance item in `ACCEPTANCE.md` passes.
+- No dependency, provider, process, page, database, queue, publishing path, or unrelated feature was added.
+
+#### Phase DA-H — Owner-authorized real acceptance
+
+- [ ] After deterministic gates pass, obtain authorization for the one real approximately 65-second Gemini director/TTS run.
+- [ ] Inspect the saved plan, bounded requests, measured audio, alignment result, explicit silence, captions, preview media facts, and source/artifact preservation.
+- [ ] Require human review before any versioned full-resolution export.
+- [ ] Record result, actual provider usage when returned, limitations, final context recheck, and rollback readiness in `PROGRESS.md`.
+
+Exit checks:
+
+- The real approximately 65-second continuous case is not rejected at 60 seconds or coerced into four beats.
+- The product is not called duration-agnostic until the real acceptance chain and all required deterministic checks pass.
 
 ### User-Approved Public Repository Preparation — 2026-07-27
 

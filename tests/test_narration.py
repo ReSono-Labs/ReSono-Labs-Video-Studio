@@ -1,26 +1,37 @@
 from __future__ import annotations
 
+from array import array
 import hashlib
 import base64
 import json
+import math
 from pathlib import Path
 from types import SimpleNamespace
 
+from pydantic import ValidationError
+
 from resono_clipper.editorial import EditorialLedgerService
+from resono_clipper.frame_manifest import manifest_windows
 from resono_clipper.models import (
     CandidateDecision,
     CaptionMode,
     ClipCandidate,
     FramingMode,
     CaptionPlacement,
+    EditorialBrief,
     NarrationBeat,
+    NarrationAlignmentStatus,
     NarrationPlan,
     NarrationRequest,
+    NarrationSegmentKind,
+    NarrationTimebase,
     NarrationVoice,
     ProjectStatus,
+    RevisionArtifacts,
     RevisionEvidence,
     RevisionEvidenceKind,
     RevisionEvidenceSupport,
+    RevisionVersion,
     FrameSectionReason,
     SourceFrameManifest,
     SourceFrameSection,
@@ -36,9 +47,12 @@ from resono_clipper.narration import (
     NarrationService,
     TTSRequestBudget,
     TTSResult,
+    _canonicalize_timed_evidence,
+    _bounded_narration_transcript_lines,
     _provider_failure_message,
     _recover_timed_tts,
     _synthesize_timed_beats,
+    _write_narration_correction_record,
     narration_plan_response_schema,
     validate_narration_plan,
     write_pcm_wav,
@@ -150,6 +164,62 @@ def _plan() -> NarrationPlan:
     )
 
 
+def _candidate_relative_plan() -> NarrationPlan:
+    plan = _plan()
+    return plan.model_copy(
+        update={
+            "schema_version": 3,
+            "timebase": NarrationTimebase.CANDIDATE_RELATIVE,
+            "beats": [
+                beat.model_copy(
+                    update={
+                        "source_start": beat.source_start - 10,
+                        "source_end": beat.source_end - 10,
+                    }
+                )
+                for beat in plan.beats
+            ],
+        }
+    )
+
+
+def _semantic_plan(duration: float, boundaries: list[float]) -> NarrationPlan:
+    beats = [
+        NarrationBeat(
+            source_start=start,
+            source_end=end,
+            spoken_text=f"Visible story segment {index} explains this exact screen action.",
+            caption_text="",
+            emphasized_text="",
+            placement=CaptionPlacement.BOTTOM,
+            caption_mode=CaptionMode.NONE,
+            section_ids=[f"section-{index}"],
+            visible_action=f"Visible action {index}",
+        )
+        for index, (start, end) in enumerate(
+            zip(boundaries, [*boundaries[1:], duration], strict=True),
+            start=1,
+        )
+    ]
+    return NarrationPlan(
+        schema_version=3,
+        timebase=NarrationTimebase.SOURCE_ABSOLUTE,
+        script=" ".join(beat.spoken_text for beat in beats),
+        delivery_instruction="Speak clearly at a natural pace while following each visible action.",
+        voice=NarrationVoice.KORE,
+        rationale="The variable semantic sequence follows the complete visible source timeline.",
+        evidence=[
+            RevisionEvidence(
+                kind=RevisionEvidenceKind.VISUAL,
+                start=0,
+                end=duration,
+                supports=RevisionEvidenceSupport.NARRATION,
+            )
+        ],
+        beats=beats,
+    )
+
+
 def test_narration_service_creates_versioned_audio_preview_and_approved_output(settings, monkeypatch) -> None:
     store, project_id, project_dir, ledger = _project_with_editorial(settings, monkeypatch, has_audio=False)
     captured: dict[str, object] = {}
@@ -177,7 +247,7 @@ def test_narration_service_creates_versioned_audio_preview_and_approved_output(s
             captured.setdefault("deliveries", []).append(delivery_instruction)
             captured["voice"] = voice
             seconds = (9.2, 9.2, 9.2, 9.5)[len(captured["scripts"]) - 1]
-            return TTSResult(pcm=b"\x00\x00" * int(24_000 * seconds))
+            return TTSResult(pcm=(array("h", [100]) * int(24_000 * seconds)).tobytes())
 
     class FakeRenderer:
         def render(self, _source, _candidate, _framing, _subtitles, output, _log, **kwargs):
@@ -278,14 +348,14 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
             manifest = captured["manifest"]
             return NarrationCorrectionResult(
                 plan=with_sections(_plan(), manifest),
-                failure_explanation="The first beat used twenty words in a ten-second screen moment, exceeding the local pacing contract.",
-                reusable_prompt_instruction="Keep every nine-to-eleven-second beat to seventeen through nineteen natural spoken words.",
+                failure_explanation="The first speech interval changed without updating the exact joined plan script.",
+                reusable_prompt_instruction="Build the script by joining the ordered speech interval text exactly once.",
                 interaction_id="second-turn",
             )
 
     class NaturalTTS:
         def synthesize(self, _script, _delivery, _voice):
-            return TTSResult(pcm=b"\x00\x00" * int(24_000 * 9.2))
+            return TTSResult(pcm=(array("h", [100]) * int(24_000 * 9.2)).tobytes())
 
     class FakeRenderer:
         def render(self, _source, _candidate, _framing, _subtitles, output, _log, **_kwargs):
@@ -335,16 +405,16 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
     assert draft.artifacts.correction_record_path is not None
     record = json.loads((project_dir / draft.artifacts.correction_record_path).read_text(encoding="utf-8"))
     assert record["outcome"] == "accepted_for_render"
-    assert record["attempts"][0]["local_gate_failure"].startswith("Gemini did not write enough narration")
-    assert "twenty words" in record["attempts"][0]["gemini_failure_explanation"]
-    assert "seventeen through nineteen" in record["attempts"][0]["reusable_prompt_instruction"]
+    assert "does not exactly match" in record["attempts"][0]["local_gate_failure"]
+    assert "changed without updating" in record["attempts"][0]["gemini_failure_explanation"]
+    assert "joining the ordered speech" in record["attempts"][0]["reusable_prompt_instruction"]
     learning = service.learning_record(project_id, "clip-01", draft.id)
     assert learning["available"] is True
     assert learning["attempts"][0]["gemini_failure_explanation"] == record["attempts"][0]["gemini_failure_explanation"]
     assert "previous_interaction_id" not in json.dumps(learning)
 
 
-def test_narration_validator_rejects_an_overlong_script_and_outside_evidence(settings) -> None:
+def test_narration_validator_rejects_script_interval_mismatch(settings) -> None:
     project = project_state()
     project.source.duration_seconds = 80
     from resono_clipper.models import RevisionArtifacts, RevisionVersion, EditorialBrief
@@ -374,9 +444,9 @@ def test_narration_validator_rejects_an_overlong_script_and_outside_evidence(set
     try:
         validate_narration_plan(project, revision, EditorialBrief(), NarrationRequest(), overlong)
     except NarrationError as error:
-        assert "does not fit" in str(error)
+        assert "does not exactly match" in str(error)
     else:
-        raise AssertionError("The narration validator accepted an overlong script.")
+        raise AssertionError("The narration validator accepted a script that did not match its speech intervals.")
 
 
 def test_local_tts_wav_and_ffmpeg_command_keep_narration_separate_from_source_audio(tmp_path: Path) -> None:
@@ -401,7 +471,7 @@ def test_local_tts_wav_and_ffmpeg_command_keep_narration_separate_from_source_au
     assert "[1:a]" in filters and "amix=inputs=2" in filters and "volume=0.18" in filters
 
 
-def test_timed_beats_reject_dead_air_and_write_clean_caption_track(tmp_path: Path) -> None:
+def test_short_speech_pcm_is_padded_to_complete_timeline_and_writes_clean_caption_track(tmp_path: Path) -> None:
     from resono_clipper.models import RevisionArtifacts, RevisionVersion
 
     revision = RevisionVersion(
@@ -415,14 +485,12 @@ def test_timed_beats_reject_dead_air_and_write_clean_caption_track(tmp_path: Pat
 
     class ShortTTS:
         def synthesize(self, _script, _delivery, _voice):
-            return TTSResult(pcm=b"\x00\x00" * 24_000)
+            return TTSResult(pcm=(array("h", [100]) * 24_000).tobytes())
 
-    try:
-        _synthesize_timed_beats(ShortTTS(), revision, _plan())
-    except NarrationError as error:
-        assert "dead-air gap" in str(error)
-    else:
-        raise AssertionError("A narration with long dead-air gaps was accepted.")
+    timed, composed, results = _synthesize_timed_beats(ShortTTS(), revision, _plan())
+    assert len(results) == 4
+    assert len(composed) == 40 * 24_000 * 2
+    assert all(beat.actual_audio_duration_seconds == 1.0 for beat in timed.beats)
 
     caption_path = tmp_path / "timed.ass"
     write_timed_narration_captions(
@@ -440,6 +508,208 @@ def test_timed_beats_reject_dead_air_and_write_clean_caption_track(tmp_path: Pat
     )
     text = caption_path.read_text(encoding="utf-8")
     assert "TimedCaptionTop" in text and "Cantarell" in text and "Review" in text and "WrapStyle: 0" in text
+
+
+def test_semantic_timeline_supports_variable_counts_at_5_65_and_130_seconds() -> None:
+    project = project_state()
+    cases = [
+        (5.0, [0.0]),
+        (65.0, [0.0, 20.0, 45.0]),
+        (130.0, [0.0, 25.0, 50.0, 75.0, 100.0, 125.0]),
+    ]
+
+    for duration, boundaries in cases:
+        project.source.duration_seconds = duration
+        version = RevisionVersion(
+            id="clip-01-v1",
+            source_sha256=project.source.sha256,
+            source_start=0,
+            source_end=duration,
+            decision_summary="Variable-duration semantic fixture.",
+            artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+        )
+        plan = _semantic_plan(duration, boundaries)
+
+        validate_narration_plan(
+            project,
+            version,
+            EditorialBrief(),
+            NarrationRequest(),
+            plan,
+        )
+        class AudibleTTS:
+            def synthesize(self, _script, _delivery, _voice):
+                return TTSResult(pcm=(array("h", [100]) * 24_000).tobytes())
+
+        timed, composed, results = _synthesize_timed_beats(AudibleTTS(), version, plan)
+        assert len(timed.beats) == len(boundaries)
+        assert len(results) == len(boundaries)
+        assert len(composed) == math.ceil(duration * 24_000) * 2
+
+
+def test_explicit_visual_silence_skips_tts_and_composes_exact_candidate_duration() -> None:
+    version = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=10,
+        source_end=22,
+        decision_summary="Intentional-silence fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    speech_one = NarrationBeat(
+        source_start=10,
+        source_end=14,
+        spoken_text="Show the first supported action.",
+        caption_text="",
+        emphasized_text="",
+        placement=CaptionPlacement.BOTTOM,
+        caption_mode=CaptionMode.NONE,
+        section_ids=["section-1"],
+        visible_action="The first control opens.",
+    )
+    silence = NarrationBeat(
+        source_start=14,
+        source_end=18,
+        kind=NarrationSegmentKind.INTENTIONAL_SILENCE,
+        spoken_text="",
+        silence_reason="Let the completed visual transition remain clear.",
+        caption_text="",
+        emphasized_text="",
+        placement=CaptionPlacement.BOTTOM,
+        caption_mode=CaptionMode.NONE,
+        section_ids=["section-2"],
+        visible_action="The result animates into place.",
+    )
+    speech_two = NarrationBeat(
+        source_start=18,
+        source_end=22,
+        spoken_text="Then confirm the final visible result.",
+        caption_text="",
+        emphasized_text="",
+        placement=CaptionPlacement.BOTTOM,
+        caption_mode=CaptionMode.NONE,
+        section_ids=["section-3"],
+        visible_action="The final result is visible.",
+    )
+    plan = NarrationPlan(
+        schema_version=3,
+        script=f"{speech_one.spoken_text} {speech_two.spoken_text}",
+        delivery_instruction="Speak naturally and preserve the deliberate quiet visual transition.",
+        voice=NarrationVoice.KORE,
+        rationale="Speech explains the bookends while the visible transition carries itself.",
+        evidence=[
+            RevisionEvidence(
+                kind=RevisionEvidenceKind.VISUAL,
+                start=10,
+                end=22,
+                supports=RevisionEvidenceSupport.NARRATION,
+            )
+        ],
+        beats=[speech_one, silence, speech_two],
+    )
+    calls: list[str] = []
+
+    class AudibleTTS:
+        def synthesize(self, script, _delivery, _voice):
+            calls.append(script)
+            return TTSResult(pcm=(array("h", [100]) * 24_000).tobytes())
+
+    timed, composed, results = _synthesize_timed_beats(AudibleTTS(), version, plan)
+
+    assert calls == [speech_one.spoken_text, speech_two.spoken_text]
+    assert len(results) == 2
+    assert len(composed) == 12 * 24_000 * 2
+    assert timed.beats[1].actual_audio_duration_seconds is None
+    assert timed.beats[1].scheduled_start_seconds == 4
+    assert timed.beats[1].scheduled_end_seconds == 8
+    assert set(composed[4 * 24_000 * 2 : 8 * 24_000 * 2]) == {0}
+
+
+def test_semantic_timeline_rejects_any_gap_or_overlap_and_unjustified_silence() -> None:
+    project = project_state()
+    project.source.duration_seconds = 65
+    version = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256=project.source.sha256,
+        source_start=0,
+        source_end=65,
+        decision_summary="Invalid semantic fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    plan = _semantic_plan(65, [0, 20, 45])
+
+    for changed_start, expected in ((21.0, "uncovered"), (19.0, "overlapped")):
+        changed = plan.beats[1].model_copy(update={"source_start": changed_start})
+        invalid = plan.model_copy(update={"beats": [plan.beats[0], changed, plan.beats[2]]})
+        try:
+            validate_narration_plan(project, version, EditorialBrief(), NarrationRequest(), invalid)
+        except NarrationError as error:
+            assert expected in str(error)
+        else:
+            raise AssertionError("An incomplete semantic timeline passed validation.")
+
+    unjustified = plan.beats[1].model_copy(
+        update={
+            "kind": NarrationSegmentKind.INTENTIONAL_SILENCE,
+            "spoken_text": "",
+            "silence_reason": "Pause here.",
+            "caption_mode": CaptionMode.NONE,
+            "visible_action": None,
+        }
+    )
+    invalid = plan.model_copy(
+        update={
+            "script": f"{plan.beats[0].spoken_text} {plan.beats[2].spoken_text}",
+            "beats": [plan.beats[0], unjustified, plan.beats[2]],
+        }
+    )
+    try:
+        validate_narration_plan(project, version, EditorialBrief(), NarrationRequest(), invalid)
+    except NarrationError as error:
+        assert "visibly justify" in str(error)
+    else:
+        raise AssertionError("An unjustified intentional-silence interval passed validation.")
+
+
+def test_tts_work_budget_scales_by_speech_unit_and_rejects_empty_pcm() -> None:
+    version = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=0,
+        source_end=5,
+        decision_summary="Work-budget fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    plan = _semantic_plan(5, [0])
+
+    class EmptyTTS:
+        def synthesize(self, _script, _delivery, _voice):
+            return TTSResult(pcm=b"")
+
+    try:
+        _synthesize_timed_beats(EmptyTTS(), version, plan)
+    except NarrationError as error:
+        assert "invalid narration audio" in str(error)
+    else:
+        raise AssertionError("Empty Gemini PCM passed validation.")
+
+    two_units = _semantic_plan(5, [0, 2.5])
+
+    class AudibleTTS:
+        def synthesize(self, _script, _delivery, _voice):
+            return TTSResult(pcm=(array("h", [100]) * 24_000).tobytes())
+
+    try:
+        _synthesize_timed_beats(
+            AudibleTTS(),
+            version,
+            two_units,
+            budget=TTSRequestBudget(maximum=1),
+        )
+    except NarrationError as error:
+        assert "visible limit of 1" in str(error)
+    else:
+        raise AssertionError("A speech-work request beyond the explicit budget was made.")
 
 
 def test_model_selected_caption_choreography_is_audio_bound_and_can_be_none(tmp_path: Path) -> None:
@@ -491,6 +761,93 @@ def test_model_selected_caption_choreography_is_audio_bound_and_can_be_none(tmp_
     assert "No overlay here" not in content
 
 
+def test_word_sequence_without_validated_alignment_falls_back_to_one_measured_phrase(tmp_path: Path) -> None:
+    output = tmp_path / "fallback.ass"
+    write_timed_narration_captions(
+        [
+            TimedNarrationCaption(
+                start=2.0,
+                end=5.0,
+                text="Review each result",
+                emphasized_text="Review",
+                placement=CaptionPlacement.TOP,
+                mode=CaptionMode.WORD_SEQUENCE,
+                spoken_text="Review each result on screen",
+                spoken_words=(),
+            )
+        ],
+        output,
+    )
+
+    content = output.read_text(encoding="utf-8")
+    assert content.count("Dialogue:") == 1
+    assert "0:00:02.00,0:00:05.00" in content
+    assert "Review" in content and "each result" in content
+
+
+def test_generated_word_alignment_requires_exact_ordered_script_match(settings) -> None:
+    store = ProjectStore(settings)
+    plan = NarrationPlan(
+        schema_version=3,
+        script="Review the visible result",
+        delivery_instruction="Speak this short line clearly at a natural conversational pace.",
+        voice=NarrationVoice.KORE,
+        rationale="The line describes only the exact visible result shown in the clip.",
+        evidence=[
+            RevisionEvidence(
+                kind=RevisionEvidenceKind.VISUAL,
+                start=10,
+                end=15,
+                supports=RevisionEvidenceSupport.NARRATION,
+            )
+        ],
+        beats=[
+            NarrationBeat(
+                source_start=10,
+                source_end=15,
+                spoken_text="Review the visible result",
+                caption_text="Review the visible result",
+                emphasized_text="Review",
+                placement=CaptionPlacement.TOP,
+                caption_mode=CaptionMode.WORD_SEQUENCE,
+                scheduled_start_seconds=0,
+                scheduled_end_seconds=2,
+            )
+        ],
+    )
+    exact_words = [
+        TranscriptWord(text=text, start=index * 0.4, end=index * 0.4 + 0.3)
+        for index, text in enumerate(["Review", "the", "visible", "result"])
+    ]
+
+    class AlignmentTranscriber:
+        def __init__(self, words):
+            self.words = words
+
+        def transcribe(self, _audio_path, _model_name):
+            return SimpleNamespace(segments=[SimpleNamespace(words=self.words)])
+
+    exact_service = NarrationService(
+        store,
+        settings,
+        narration_transcriber=AlignmentTranscriber(exact_words),
+    )
+    words, status = exact_service._generated_narration_words(Path("unused.wav"), plan)
+    assert words == exact_words
+    assert status is NarrationAlignmentStatus.AVAILABLE_VALIDATED
+
+    mismatch_service = NarrationService(
+        store,
+        settings,
+        narration_transcriber=AlignmentTranscriber(
+            [*exact_words[:-1], TranscriptWord(text="screen", start=1.2, end=1.5)]
+        ),
+    )
+    words, status = mismatch_service._generated_narration_words(Path("unused.wav"), plan)
+    assert words == []
+    assert status is NarrationAlignmentStatus.UNAVAILABLE
+
+
 def test_timed_tts_never_hides_a_second_provider_reread() -> None:
     calls: list[str] = []
 
@@ -522,7 +879,7 @@ def test_timed_tts_reuses_unchanged_beats_inside_the_visible_budget() -> None:
     class CountingTTS:
         def synthesize(self, script, _delivery, _voice):
             calls.append(script)
-            return TTSResult(pcm=b"\x00\x00" * int(24_000 * 9.2))
+            return TTSResult(pcm=(array("h", [100]) * int(24_000 * 9.2)).tobytes())
 
     cache: dict[tuple[str, str, str], TTSResult] = {}
     budget = TTSRequestBudget()
@@ -540,7 +897,11 @@ def test_gemini_director_uses_image_only_strict_request(tmp_path: Path) -> None:
     class FakeInteractions:
         def create(self, **options):
             captured["options"] = options
-            return SimpleNamespace(output_text=_plan().model_dump_json(), usage=None, steps=[])
+            return SimpleNamespace(
+                output_text=_candidate_relative_plan().model_dump_json(),
+                usage=None,
+                steps=[],
+            )
 
     client = SimpleNamespace(interactions=FakeInteractions())
     image = tmp_path / "source.jpg"
@@ -578,10 +939,97 @@ def test_gemini_director_uses_image_only_strict_request(tmp_path: Path) -> None:
     assert options["input"][0]["type"] == "text"
     assert [item["type"] for item in options["input"][1:]] == ["image", "image"]
     assert options["response_format"]["schema"]["additionalProperties"] is False
+    assert "schema_version" in options["response_format"]["schema"]["required"]
+    assert "timebase" in options["response_format"]["schema"]["required"]
+    assert options["response_format"]["schema"]["properties"]["timebase"]["enum"] == [
+        "candidate_relative"
+    ]
     assert "beats" in options["response_format"]["schema"]["required"]
     beat_schema = options["response_format"]["schema"]["properties"]["beats"]["items"]
     assert "section_ids" in beat_schema["required"] and "visible_action" in beat_schema["required"]
+    assert "kind" in beat_schema["required"] and "silence_reason" in beat_schema["required"]
     assert "beats" in narration_plan_response_schema()["required"]
+
+
+def test_gemini_director_pages_complete_long_manifest_before_local_aggregation(tmp_path: Path) -> None:
+    sections = []
+    frame_paths = []
+    for index in range(1, 18):
+        start = float((index - 1) * 8)
+        end = float(index * 8)
+        sections.append(
+            SourceFrameSection(
+                id=f"section-{index:02d}",
+                source_start=start,
+                source_end=end,
+                candidate_start=start,
+                candidate_end=end,
+                sample_source_time=start + 0.5,
+                source_frame_path=f"editorial/frames/clip-01-v1/source-section-{index:02d}.jpg",
+                selection_reason=(
+                    FrameSectionReason.OPENING
+                    if index == 1
+                    else FrameSectionReason.CLOSING
+                    if index == 17
+                    else FrameSectionReason.COVERAGE_SAMPLE
+                ),
+            )
+        )
+        path = tmp_path / f"section-{index:02d}.jpg"
+        path.write_bytes(f"image-{index}".encode())
+        frame_paths.append(path)
+    manifest = SourceFrameManifest(
+        schema_version=2,
+        version_id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=0,
+        source_end=136,
+        sections=sections,
+    )
+    windows = manifest_windows(manifest)
+    calls: list[dict[str, object]] = []
+
+    class FakeInteractions:
+        def create(self, **options):
+            calls.append(options)
+            schema = options["response_format"]["schema"]
+            if "visible_sequence_summary" in schema["properties"]:
+                window = windows[len(calls) - 1]
+                payload = {
+                    "schema_version": 1,
+                    "source_sha256": manifest.source_sha256,
+                    "version_id": manifest.version_id,
+                    "window_id": window.id,
+                    "window_index": window.index,
+                    "window_count": window.count,
+                    "section_ids": list(window.section_ids),
+                    "visible_sequence_summary": f"Visible ordered actions for {window.id}.",
+                }
+                return SimpleNamespace(output_text=json.dumps(payload), usage_metadata=None)
+            return SimpleNamespace(
+                id="aggregate-plan",
+                output_text=_candidate_relative_plan().model_dump_json(),
+                usage_metadata=None,
+                steps=[],
+            )
+
+    director = GeminiFileNarrationDirector(
+        "test-key",
+        "gemini-director-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(interactions=FakeInteractions()),
+    )
+
+    result = director.plan(manifest, frame_paths, "Build the complete plan.", use_current_research=False)
+
+    assert result.plan.timebase is NarrationTimebase.CANDIDATE_RELATIVE
+    assert len(calls) == len(windows) + 1
+    assert [[part["type"] for part in call["input"]] for call in calls[:-1]] == [
+        ["text", *(["image"] * len(window.sections))]
+        for window in windows
+    ]
+    assert calls[-1]["input"][0]["type"] == "text"
+    assert "section-17" in calls[-1]["input"][0]["text"]
+    assert all(len(call["input"]) - 1 <= 8 for call in calls[:-1])
 
 
 def test_gemini_director_continues_the_same_interaction_for_a_self_correction() -> None:
@@ -593,7 +1041,7 @@ def test_gemini_director_continues_the_same_interaction_for_a_self_correction() 
             payload = {
                 "failure_explanation": "The prior first beat exceeded its allowed spoken-word range for the visible duration.",
                 "reusable_prompt_instruction": "Limit every beat to the required spoken-word range before proposing captions.",
-                "plan": _plan().model_dump(mode="json"),
+                "plan": _candidate_relative_plan().model_dump(mode="json"),
             }
             return SimpleNamespace(id="second-turn", output_text=json.dumps(payload), usage=None)
 
@@ -613,6 +1061,182 @@ def test_gemini_director_continues_the_same_interaction_for_a_self_correction() 
     assert result.interaction_id == "second-turn"
     assert "spoken-word range" in result.failure_explanation
     assert result.plan.script == _plan().script
+
+
+def test_candidate_relative_timebase_maps_nonzero_source_without_numeric_guessing() -> None:
+    from resono_clipper.models import RevisionArtifacts, RevisionVersion
+
+    revision = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=2,
+        source_end=52,
+        decision_summary="Offset source fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    plan = _candidate_relative_plan()
+    first = plan.beats[0].model_copy(update={"source_start": 1, "source_end": 12})
+    canonical = _canonicalize_timed_evidence(
+        plan.model_copy(update={"beats": [first, *plan.beats[1:]]}),
+        revision,
+    )
+
+    assert canonical.timebase is NarrationTimebase.SOURCE_ABSOLUTE
+    assert canonical.beats[0].source_start == 3
+    assert canonical.beats[0].source_end == 14
+
+    legacy_payload = _plan().model_dump(mode="json")
+    legacy_payload.pop("schema_version")
+    legacy_payload.pop("timebase")
+    legacy = NarrationPlan.model_validate(legacy_payload)
+    legacy_canonical = _canonicalize_timed_evidence(legacy, revision)
+    assert legacy.timebase is NarrationTimebase.SOURCE_ABSOLUTE
+    assert legacy_canonical.beats[0].source_start == 10
+    assert legacy_canonical.beats[0].source_end == 20
+
+
+def test_long_narration_transcript_evidence_is_bounded_and_spans_the_complete_clip() -> None:
+    words = [
+        TranscriptWord(text=f"word-{index}", start=index * 0.5, end=index * 0.5 + 0.4)
+        for index in range(1_000)
+    ]
+
+    lines, compacted = _bounded_narration_transcript_lines(words)
+
+    assert compacted is True
+    assert len(lines) <= 240
+    assert "word-0" in lines[0]
+    assert "word-999" in lines[-1]
+
+
+def test_timing_gate_exposes_sanitized_pcm_and_schedule_measurements() -> None:
+    from resono_clipper.models import RevisionArtifacts, RevisionVersion
+
+    revision = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=10,
+        source_end=50,
+        decision_summary="Measured failure fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+
+    class OverflowTTS:
+        def synthesize(self, _script, _delivery, _voice):
+            pcm = array("h", [0] * (24_000 * 12))
+            pcm[24_000] = 100
+            pcm[24_000 * 11] = -100
+            return TTSResult(pcm=pcm.tobytes())
+
+    try:
+        _synthesize_timed_beats(OverflowTTS(), revision, _plan())
+    except NarrationError as error:
+        measurements = getattr(error, "measurements", [])
+        assert len(measurements) == 1
+        assert measurements[0]["pcm_duration_seconds"] == 12.0
+        assert measurements[0]["audible_start_seconds"] == 1.0
+        assert measurements[0]["audible_end_seconds"] > 11.0
+        assert measurements[0]["scheduled_start_seconds"] == 0.0
+        assert measurements[0]["scheduled_end_seconds"] == 12.0
+    else:
+        raise AssertionError("An overflowing narration segment was accepted.")
+
+
+def test_new_provider_plan_rejects_missing_or_unknown_timebase(tmp_path: Path) -> None:
+    image = tmp_path / "source.jpg"
+    image.write_bytes(b"image")
+    manifest = SourceFrameManifest(
+        version_id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=10,
+        source_end=50,
+        sections=[
+            SourceFrameSection(
+                id="section-01",
+                source_start=10,
+                source_end=30,
+                candidate_start=0,
+                candidate_end=20,
+                sample_source_time=10.5,
+                source_frame_path="editorial/frames/clip-01-v1/source-section-01.jpg",
+                selection_reason=FrameSectionReason.OPENING,
+            ),
+            SourceFrameSection(
+                id="section-02",
+                source_start=30,
+                source_end=50,
+                candidate_start=20,
+                candidate_end=40,
+                sample_source_time=49.5,
+                source_frame_path="editorial/frames/clip-01-v1/source-section-02.jpg",
+                selection_reason=FrameSectionReason.CLOSING,
+            ),
+        ],
+    )
+    missing = _candidate_relative_plan().model_dump(mode="json")
+    missing.pop("timebase")
+    client = SimpleNamespace(
+        interactions=SimpleNamespace(
+            create=lambda **_options: SimpleNamespace(
+                output_text=json.dumps(missing),
+                usage=None,
+                steps=[],
+            )
+        )
+    )
+    director = GeminiFileNarrationDirector(
+        "test-key",
+        "gemini-director-test",
+        client_factory=lambda **_kwargs: client,
+    )
+
+    try:
+        director.plan(manifest, [image, image], "Use the visible source.", False)
+    except NarrationError as error:
+        assert "candidate-relative timebase" in str(error)
+    else:
+        raise AssertionError("A new provider plan without a timebase was accepted.")
+
+    unknown = _candidate_relative_plan().model_dump(mode="json")
+    unknown["timebase"] = "sometimes_relative"
+    try:
+        NarrationPlan.model_validate(unknown)
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("An unknown narration timebase was accepted.")
+
+
+def test_timing_measurements_are_persisted_in_correction_record(tmp_path: Path) -> None:
+    path = tmp_path / "correction.json"
+    measurement = {
+        "source_start": 10.0,
+        "source_end": 20.0,
+        "pcm_duration_seconds": 12.0,
+        "audible_start_seconds": 1.0,
+        "audible_end_seconds": 11.001,
+        "scheduled_start_seconds": 0.0,
+        "scheduled_end_seconds": 12.0,
+        "alignment_status": "not_attempted",
+    }
+    _write_narration_correction_record(
+        path,
+        "narration-1",
+        "Create a bounded source-grounded narration.",
+        [
+            {
+                "plan_attempt": 1,
+                "local_gate_failure": "Generated audio overflowed its visible interval.",
+                "rejected_plan": _plan().model_dump(mode="json"),
+                "timing_measurements": [measurement],
+            }
+        ],
+        outcome="awaiting_gemini_self_correction",
+    )
+
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["schema_version"] == 2
+    assert saved["attempts"][0]["timing_measurements"] == [measurement]
 
 
 def test_gemini_tts_decodes_audio_and_rejects_an_empty_provider_result() -> None:

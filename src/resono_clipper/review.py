@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
 from .models import CandidateUpdate, ClipCandidate, ProjectState, ProjectStatus, Stage, TranscriptWord
 from .projects import ProjectStore
 from .transcribe import load_transcript
-
-
-MIN_CLIP_SECONDS = 20.0
-MAX_CLIP_SECONDS = 60.0
 
 
 class ReviewError(RuntimeError):
@@ -40,10 +37,12 @@ class CandidateReviewService:
             requested_end = update.end if update.end is not None else candidate.end
             start = _nearest_start(words, requested_start) if words else round(requested_start, 2)
             end = _nearest_end(words, requested_end) if words else round(requested_end, 2)
-            if not 0 <= start < end <= project.source.duration_seconds:
+            if not (
+                math.isfinite(start)
+                and math.isfinite(end)
+                and 0 <= start < end <= project.source.duration_seconds
+            ):
                 raise ReviewError("Clip boundaries must remain inside the source video.")
-            if not MIN_CLIP_SECONDS <= end - start <= MAX_CLIP_SECONDS:
-                raise ReviewError("Clip length must stay between 20 and 60 seconds.")
             transcript = _transcript_for(words, start, end) if words else ""
             if words and not transcript:
                 raise ReviewError("The adjusted clip must contain local transcript words.")

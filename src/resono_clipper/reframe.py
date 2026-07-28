@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -18,10 +19,15 @@ MAX_ASSOCIATION_JUMP_RATIO = 0.35
 SAFE_ZONE_RATIO = 0.40
 SMOOTHING_ALPHA = 0.12
 MAX_TARGET_MOVEMENT_RATIO = 0.03
+FRAMING_WINDOW_SECONDS = 30.0
 
 
 class ReframeError(RuntimeError):
     """A local framing failure which must result in the safe fallback."""
+
+
+class ReframeCancelled(RuntimeError):
+    """Cooperative stop requested between bounded framing work units."""
 
 
 @dataclass(frozen=True)
@@ -95,6 +101,8 @@ class FaceDetector(Protocol):
 
 SceneDetector = Callable[[Path, float, float], list[Scene]]
 FrameSampler = Callable[[Path, Scene, FaceDetector], list[FaceSample]]
+FramingProgress = Callable[[int, int, Scene], None]
+CancellationCheck = Callable[[], bool]
 
 
 def detect_candidate_scenes(source_path: Path, start: float, end: float) -> list[Scene]:
@@ -228,8 +236,10 @@ def analyze_framing(
     scene_detector: SceneDetector = detect_candidate_scenes,
     frame_sampler: FrameSampler = sample_scene_frames,
     face_detector: FaceDetector | None = None,
+    progress: FramingProgress | None = None,
+    cancellation_requested: CancellationCheck | None = None,
 ) -> FramingPlan:
-    """Select reliable tracking only when every scene satisfies the stated rule."""
+    """Analyze bounded windows and retain the existing safe framing decision."""
 
     fallback = _fit_blur_plan(source)
     crop_width = int(round(source.height * 9 / 16))
@@ -241,14 +251,24 @@ def analyze_framing(
     try:
         if owns_detector and isinstance(detector, MediaPipeFaceDetector):
             detector.__enter__()
-        scenes = scene_detector(source_path, candidate.start, candidate.end)
+        windows = framing_windows(candidate.start, candidate.end)
         scene_crops: list[SceneCrop] = []
-        for scene in scenes:
-            samples = frame_sampler(source_path, scene, detector)
-            crop = _dominant_scene_crop(samples, scene, source.width, source.height, crop_width)
-            if crop is None:
-                return fallback
-            scene_crops.append(crop)
+        for window_index, window in enumerate(windows, start=1):
+            if cancellation_requested is not None and cancellation_requested():
+                raise ReframeCancelled("The local framing operation was cancelled.")
+            scenes = scene_detector(source_path, window.start, window.end)
+            for scene in scenes:
+                if scene.start < window.start - 0.01 or scene.end > window.end + 0.01:
+                    raise ReframeError("Scene detection returned data outside its bounded work unit.")
+                samples = frame_sampler(source_path, scene, detector)
+                crop = _dominant_scene_crop(samples, scene, source.width, source.height, crop_width)
+                if crop is None:
+                    if progress is not None:
+                        progress(window_index, len(windows), window)
+                    return fallback
+                scene_crops.append(crop)
+            if progress is not None:
+                progress(window_index, len(windows), window)
         if not scene_crops:
             return fallback
         return FramingPlan(
@@ -258,11 +278,28 @@ def analyze_framing(
             crop_width=crop_width,
             scene_crops=tuple(scene_crops),
         )
+    except ReframeCancelled:
+        raise
     except ReframeError:
         return fallback
     finally:
         if owns_detector and isinstance(detector, MediaPipeFaceDetector):
             detector.close()
+
+
+def framing_windows(start: float, end: float) -> list[Scene]:
+    """Partition one candidate into stable scene/face-analysis work units."""
+
+    if not math.isfinite(start) or not math.isfinite(end) or start < 0 or start >= end:
+        raise ReframeError("Candidate scene boundaries are invalid.")
+    count = max(1, math.ceil((end - start) / FRAMING_WINDOW_SECONDS))
+    return [
+        Scene(
+            start=round(start + index * FRAMING_WINDOW_SECONDS, 6),
+            end=round(min(end, start + (index + 1) * FRAMING_WINDOW_SECONDS), 6),
+        )
+        for index in range(count)
+    ]
 
 
 def _dominant_scene_crop(

@@ -220,6 +220,21 @@ def create_app(
             operation_lock,
         )
 
+    @app.post(
+        "/api/projects/{project_id}/operation/cancel",
+        response_model=ProjectState,
+        status_code=202,
+    )
+    def cancel_active_operation(project_id: str) -> ProjectState:
+        """Request a cooperative stop at the next bounded local work boundary."""
+
+        try:
+            return resolved_store.request_operation_cancel(project_id)
+        except ProjectNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        except ProjectStateError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+
     @app.post("/api/projects/{project_id}/retry", response_model=ProjectState, status_code=202)
     def retry_transcription(project_id: str) -> ProjectState:
         """Retry only the failed persisted stage without discarding completed work."""
@@ -432,6 +447,19 @@ def create_app(
                 "source_end": disclosure.source_end,
                 "duration_seconds": disclosure.duration_seconds,
                 "note_count": disclosure.note_count,
+                "window_count": disclosure.window_count,
+                "max_window_seconds": disclosure.max_window_seconds,
+                "windows": [
+                    {
+                        "id": window.id,
+                        "index": window.index,
+                        "count": window.count,
+                        "source_start": window.source_start,
+                        "source_end": window.source_end,
+                        "duration_seconds": window.duration_seconds,
+                    }
+                    for window in disclosure.windows
+                ],
             }
         except (EditorialResolutionError, EditorialError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -482,7 +510,7 @@ def create_app(
                 "source_end": disclosure.source_end,
                 "duration_seconds": disclosure.duration_seconds,
                 "use_current_research": disclosure.use_current_research,
-                "tts_request_budget": disclosure.tts_request_budget,
+                "tts_requests_per_speech_segment": disclosure.tts_requests_per_speech_segment,
             }
         except (NarrationError, EditorialError) as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
@@ -682,9 +710,15 @@ def _run_analysis_operation(
     heartbeat_thread.start()
     try:
         while True:
+            if _operation_cancel_requested(store, project_id, operation_id):
+                _mark_operation_cancelled(store, project_id, operation_id)
+                return
             project = stage_service.run_started(project_id) if should_run else store.load(project_id)
             if project.status is ProjectStatus.FAILED:
                 _mark_analysis_failure(store, project_id, operation_id)
+                return
+            if _operation_cancel_requested(store, project_id, operation_id):
+                _mark_operation_cancelled(store, project_id, operation_id)
                 return
             next_service = _next_analysis_service(
                 project,
@@ -795,6 +829,36 @@ def _mark_analysis_failure(store: ProjectStore, project_id: str, operation_id: s
         project.active_operation.milestone = project.error or "Analysis needs attention. Retry continues from saved work."
         project.active_operation.heartbeat_at = utc_now()
         store.save(project)
+
+
+def _operation_cancel_requested(
+    store: ProjectStore,
+    project_id: str,
+    operation_id: str,
+) -> bool:
+    project = store.load(project_id)
+    return (
+        project.active_operation is not None
+        and project.active_operation.id == operation_id
+        and project.active_operation.cancel_requested
+    )
+
+
+def _mark_operation_cancelled(
+    store: ProjectStore,
+    project_id: str,
+    operation_id: str,
+) -> None:
+    project = store.load(project_id)
+    if project.active_operation is None or project.active_operation.id != operation_id:
+        return
+    project.status = ProjectStatus.FAILED
+    project.error = "The local operation was cancelled. Retry to continue from saved work."
+    project.active_stage = project.active_operation.stage
+    project.active_operation.retryable = True
+    project.active_operation.milestone = "Cancelled — retry continues from the last completed work unit."
+    project.active_operation.heartbeat_at = utc_now()
+    store.save(project)
 
 
 def _run_operation_heartbeat(
@@ -1018,6 +1082,9 @@ def _run_draft_queue_operation(
     ).start()
     try:
         while True:
+            if _operation_cancel_requested(store, project_id, operation_id):
+                _mark_operation_cancelled(store, project_id, operation_id)
+                return
             project = store.load(project_id)
             queue = project.draft_queue
             if queue is None or queue.id != operation_id:

@@ -82,14 +82,14 @@ The allow-listed delivery styles are:
 
 Voice and delivery are related but different. The voice selects a built-in speaker. Delivery gives Gemini bounded direction about pacing, tone, and emphasis.
 
-The backend currently:
+The currently committed backend:
 
-- requires exactly four source-timed narration beats for a new timed draft;
-- validates each beat before TTS;
-- makes at most one initial TTS request per exact beat;
-- caches unchanged beat audio inside the active draft;
-- permits only bounded local tempo correction;
-- stops at eight TTS requests for one draft action;
+- requires a variable complete semantic timeline of speech and explicit, visually justified intentional silence;
+- validates every interval before TTS and rejects any overlap or uncovered time;
+- makes at most one initial TTS request per exact speech segment;
+- caches unchanged exact Gemini PCM inside the active draft;
+- never time-stretches the returned Gemini voice or the source video;
+- scales the request allowance by validated speech work units instead of a fixed draft total;
 - stores at most eight saved voice drafts per revision;
 - creates a local 24 kHz WAV and review video;
 - never clones, uploads, or imitates a voice;
@@ -97,6 +97,14 @@ The backend currently:
 - requires a separate human approval before full-resolution export.
 
 The exact script, voice, delivery, audio, timing, and rendered draft remain visible for review.
+
+## Duration-agnostic narration correction
+
+The owner-approved `GB-DA-001-v0.2` contract now controls new narration drafts. Gemini remains the only synthetic voice, and narration is a variable candidate-relative sequence of source-evidenced semantic speech and explicit intentional silence. Each Gemini TTS request stays bounded; the number of initial requests scales with the validated speech segments instead of imposing an eight-request/four-beat final-output cap.
+
+Local code measures decoded PCM and audible bounds before scheduling. The existing Faster Whisper dependency may validate exact generated-audio word alignment for `word_sequence` captions; it does not generate or alter the voice. When alignment is unavailable, the renderer must use truthful measured phrase timing or reject word choreography, never invent evenly divided word timestamps.
+
+Visual evidence and editorial context are supplied through bounded ordered windows whose validated union covers the complete selected interval. The correction is not delivered until the deterministic short/65-second/greater-than-120-second/scaling tests and the owner-authorized real approximately 65-second Gemini/TTS run pass.
 
 ## Add or change a voice in code
 

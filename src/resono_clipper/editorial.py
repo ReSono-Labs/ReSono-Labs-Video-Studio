@@ -35,7 +35,8 @@ from .projects import ProjectNotFoundError, ProjectStateError, ProjectStore, wri
 
 
 CONTEXT_MARGIN_SECONDS = 5.0
-MAX_CONTEXT_SECONDS = 120.0
+MAX_CONTEXT_WINDOW_SECONDS = 120.0
+CONTEXT_WINDOW_OVERLAP_SECONDS = 5.0
 
 
 class EditorialError(ValueError):
@@ -44,7 +45,7 @@ class EditorialError(ValueError):
 
 @dataclass(frozen=True)
 class ContextSelection:
-    """A source interval calculation only; Phase 7 creates no proxy media."""
+    """The complete source interval required by one editorial resolution."""
 
     kind: str
     source_start: float
@@ -53,6 +54,97 @@ class ContextSelection:
     @property
     def duration_seconds(self) -> float:
         return self.source_end - self.source_start
+
+
+@dataclass(frozen=True)
+class ContextWindow:
+    """One stable bounded provider window inside a complete context selection."""
+
+    id: str
+    index: int
+    count: int
+    kind: str
+    source_start: float
+    source_end: float
+
+    @property
+    def duration_seconds(self) -> float:
+        return self.source_end - self.source_start
+
+    def as_selection(self) -> ContextSelection:
+        return ContextSelection(kind=self.kind, source_start=self.source_start, source_end=self.source_end)
+
+
+def context_windows(
+    context: ContextSelection,
+    *,
+    max_seconds: float = MAX_CONTEXT_WINDOW_SECONDS,
+    overlap_seconds: float = CONTEXT_WINDOW_OVERLAP_SECONDS,
+) -> tuple[ContextWindow, ...]:
+    """Page a complete interval without making its total duration an error."""
+
+    if (
+        context.source_start < 0
+        or context.source_start >= context.source_end
+        or max_seconds <= 0
+        or overlap_seconds < 0
+        or overlap_seconds >= max_seconds
+    ):
+        raise EditorialError("The editorial context window settings are invalid.")
+    ranges: list[tuple[float, float]] = []
+    start = context.source_start
+    while start < context.source_end:
+        end = min(context.source_end, start + max_seconds)
+        ranges.append((round(start, 6), round(end, 6)))
+        if end >= context.source_end:
+            break
+        start = end - overlap_seconds
+    count = len(ranges)
+    windows = tuple(
+        ContextWindow(
+            id=f"context-window-{index:04d}-of-{count:04d}",
+            index=index,
+            count=count,
+            kind=context.kind,
+            source_start=start,
+            source_end=end,
+        )
+        for index, (start, end) in enumerate(ranges, start=1)
+    )
+    validate_context_windows(context, windows, max_seconds=max_seconds, overlap_seconds=overlap_seconds)
+    return windows
+
+
+def validate_context_windows(
+    context: ContextSelection,
+    windows: tuple[ContextWindow, ...] | list[ContextWindow],
+    *,
+    max_seconds: float = MAX_CONTEXT_WINDOW_SECONDS,
+    overlap_seconds: float = CONTEXT_WINDOW_OVERLAP_SECONDS,
+) -> None:
+    """Reject missing, duplicate, reordered, oversized, or altered windows."""
+
+    ranges: list[tuple[float, float]] = []
+    start = context.source_start
+    while start < context.source_end:
+        end = min(context.source_end, start + max_seconds)
+        ranges.append((round(start, 6), round(end, 6)))
+        if end >= context.source_end:
+            break
+        start = end - overlap_seconds
+    if len(windows) != len(ranges):
+        raise EditorialError("The editorial context windows are incomplete.")
+    for index, (window, (start, end)) in enumerate(zip(windows, ranges, strict=True), start=1):
+        if (
+            window.id != f"context-window-{index:04d}-of-{len(ranges):04d}"
+            or window.index != index
+            or window.count != len(ranges)
+            or window.kind != context.kind
+            or abs(window.source_start - start) > 0.01
+            or abs(window.source_end - end) > 0.01
+            or window.duration_seconds > max_seconds + 0.01
+        ):
+            raise EditorialError("The editorial context windows do not match the complete selected context.")
 
 
 class EditorialLedgerService:
@@ -331,7 +423,7 @@ class EditorialLedgerService:
         notes: list[EditorialNote],
         source_duration: float,
     ) -> ContextSelection:
-        """Choose a bounded future analysis interval without generating media."""
+        """Choose the complete future analysis interval without generating media."""
 
         if source_duration <= 0:
             raise EditorialError("Source duration must be positive.")
@@ -360,10 +452,6 @@ class EditorialLedgerService:
 
         source_start = max(0.0, min([version.source_start, *(note.source_time for note in notes)]) - CONTEXT_MARGIN_SECONDS)
         source_end = min(source_duration, max([version.source_end, *(note.source_time for note in notes)]) + CONTEXT_MARGIN_SECONDS)
-        if source_end - source_start > MAX_CONTEXT_SECONDS:
-            raise EditorialError(
-                "These notes require more than 120 seconds of source context. Narrow the request before resolving issues."
-            )
         return ContextSelection(kind="source_context", source_start=source_start, source_end=source_end)
 
     @staticmethod

@@ -2,18 +2,26 @@ from __future__ import annotations
 
 import hashlib
 import json
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from resono_clipper.editorial import EditorialLedgerService
+from resono_clipper.editorial import (
+    ContextSelection,
+    EditorialError,
+    EditorialLedgerService,
+    context_windows,
+    validate_context_windows,
+)
 from resono_clipper.models import (
     CandidateDecision,
     ClipCandidate,
     EditorialAction,
     EditorialAudioPolicy,
     EditorialCaptionPolicy,
+    EditorialBrief,
     EditorialNoteCreate,
     EditorialNoteIntent,
     EditorialRevisionPlan,
@@ -23,14 +31,18 @@ from resono_clipper.models import (
     RevisionEvidenceKind,
     RevisionEvidenceSupport,
     ScoreDimensions,
+    TranscriptWord,
 )
 from resono_clipper.projects import ProjectStore, write_json_atomic
 from resono_clipper.reframe import FramingPlan
 from resono_clipper.revise import (
     EditorialPlanResult,
+    EditorialContextWindowRequest,
     EditorialResolutionError,
     EditorialRevisionService,
     GeminiFileEditorialClient,
+    _bounded_editorial_transcript_lines,
+    validate_editorial_response,
 )
 from resono_clipper.transcribe import transcript_path
 
@@ -225,6 +237,59 @@ def test_editorial_resolution_rejects_out_of_context_plan_without_new_version(se
     assert history is not None and len(history.versions) == 1
 
 
+@pytest.mark.parametrize("duration", [5.0, 65.0, 130.0])
+def test_editorial_revision_duration_is_source_contained_not_globally_capped(
+    settings,
+    monkeypatch,
+    duration: float,
+) -> None:
+    store, project_id, _project_dir, ledger = _project_with_editorial(settings, monkeypatch)
+    project = store.load(project_id)
+    project.source.duration_seconds = 180
+    store.save(project)
+    history = ledger.load_history(project_id, "clip-01")
+    assert history is not None
+    version = history.versions[-1]
+    end = 10 + duration
+    context = ContextSelection(kind="source_context", source_start=10, source_end=end)
+    response = GeminiEditorialResponse(
+        source_sha256=project.source.sha256,
+        candidate_id="clip-01",
+        version_id=version.id,
+        context_start=10,
+        context_end=end,
+        plan=EditorialRevisionPlan(
+            action=EditorialAction.ADJUST_CONTIGUOUS_RANGE,
+            source_start=10,
+            source_end=end,
+            decision_summary="Keep the complete source-supported sequence.",
+            evidence=[
+                RevisionEvidence(
+                    kind=RevisionEvidenceKind.VISUAL,
+                    start=10,
+                    end=min(end, 11),
+                    supports=RevisionEvidenceSupport.BOUNDARY,
+                )
+            ],
+            caption_policy=EditorialCaptionPolicy.NONE,
+            audio_policy=EditorialAudioPolicy.PRESERVE_SOURCE_AUDIO,
+        ),
+    )
+
+    plan = validate_editorial_response(
+        project,
+        version,
+        history.notes,
+        context,
+        EditorialBrief(),
+        [],
+        response,
+    )
+
+    assert plan.source_start == 10
+    assert plan.source_end == end
+
+
 def test_editorial_disclosure_uses_a_small_original_context_for_an_earlier_start(settings, monkeypatch) -> None:
     store, project_id, _project_dir, ledger = _project_with_editorial(settings, monkeypatch)
     ledger.create_note(
@@ -245,6 +310,255 @@ def test_editorial_disclosure_uses_a_small_original_context_for_an_earlier_start
 
     assert disclosure.context_kind == "source_context"
     assert (disclosure.source_start, disclosure.source_end) == (1, 55)
+    assert [(window.source_start, window.source_end) for window in disclosure.windows] == [(1, 55)]
+
+
+def test_long_editorial_context_windows_cover_the_complete_interval_and_reject_drift() -> None:
+    context = ContextSelection(kind="source_context", source_start=10, source_end=260)
+    windows = list(context_windows(context))
+
+    assert [(window.source_start, window.source_end) for window in windows] == [
+        (10, 130),
+        (125, 245),
+        (240, 260),
+    ]
+    assert all(window.duration_seconds <= 120 for window in windows)
+    validate_context_windows(context, windows)
+
+    invalid_sets = [
+        windows[:-1],
+        [windows[0], windows[0], windows[2]],
+        [windows[1], windows[0], windows[2]],
+        [windows[0], replace(windows[1], source_end=244), windows[2]],
+    ]
+    for invalid in invalid_sets:
+        with pytest.raises(EditorialError, match="windows"):
+            validate_context_windows(context, invalid)
+
+
+def test_editorial_transcript_window_is_bounded_and_spans_its_complete_interval() -> None:
+    words = [
+        TranscriptWord(text=f"word-{index}", start=index * 0.25, end=index * 0.25 + 0.2)
+        for index in range(1_000)
+    ]
+
+    lines, compacted = _bounded_editorial_transcript_lines(words)
+
+    assert compacted is True
+    assert len(lines) <= 400
+    assert "word-0" in lines[0]
+    assert "word-999" in lines[-1]
+
+
+def test_editorial_service_routes_long_context_through_independent_window_requests(settings, monkeypatch) -> None:
+    store, project_id, _project_dir, ledger = _project_with_editorial(settings, monkeypatch)
+    project = store.load(project_id)
+    project.source.duration_seconds = 180
+    store.save(project)
+    saved_ledger = ledger.load_ledger(project_id)
+    saved_ledger.histories[0].versions[-1].source_end = 150
+    ledger.save_ledger(project_id, saved_ledger)
+    captured: dict[str, object] = {}
+
+    class WindowedClient:
+        def analyze(self, _proxy_path: Path, _prompt: str) -> EditorialPlanResult:
+            raise AssertionError("A long context was sent through the single-window client method.")
+
+        def analyze_windowed(
+            self,
+            requests: list[EditorialContextWindowRequest],
+            prompt: str,
+        ) -> EditorialPlanResult:
+            captured["requests"] = requests
+            captured["prompt"] = prompt
+            return EditorialPlanResult(
+                response=GeminiEditorialResponse(
+                    source_sha256=project.source.sha256,
+                    candidate_id="clip-01",
+                    version_id="clip-01-v1",
+                    context_start=10,
+                    context_end=150,
+                    plan=EditorialRevisionPlan(
+                        action=EditorialAction.APPROVE_AS_IS,
+                        source_start=10,
+                        source_end=150,
+                        decision_summary="The complete source-supported sequence already satisfies the saved request.",
+                        evidence=[
+                            RevisionEvidence(
+                                kind=RevisionEvidenceKind.VISUAL,
+                                start=10,
+                                end=11,
+                                supports=RevisionEvidenceSupport.BOUNDARY,
+                            )
+                        ],
+                        caption_policy=EditorialCaptionPolicy.NONE,
+                        audio_policy=EditorialAudioPolicy.PRESERVE_SOURCE_AUDIO,
+                    ),
+                )
+            )
+
+    def proxy_runner(command, *_args, **_kwargs):
+        Path(command[-1]).write_bytes(b"bounded proxy")
+        return SimpleNamespace()
+
+    service = EditorialRevisionService(
+        store,
+        settings,
+        ledger_service=ledger,
+        client_factory=lambda _key, _model: WindowedClient(),
+        runner=proxy_runner,
+    )
+
+    service.begin(project_id, "clip-01")
+    completed = service.run_started(project_id, "clip-01")
+    history = ledger.load_history(project_id, "clip-01")
+
+    assert completed.error is None
+    requests = captured["requests"]
+    assert [(request.window.source_start, request.window.source_end) for request in requests] == [
+        (10, 130),
+        (125, 150),
+    ]
+    assert all(request.window.duration_seconds <= 120 for request in requests)
+    assert history is not None
+    assert history.versions[-1].artifacts.context_proxy_paths == [
+        "editorial/proxies/clip-01-v1-context-window-0001-of-0002.mp4",
+        "editorial/proxies/clip-01-v1-context-window-0002-of-0002.mp4",
+    ]
+
+
+def test_gemini_editorial_client_uploads_all_ordered_context_windows_and_deletes_each(tmp_path: Path) -> None:
+    proxies = [tmp_path / "window-1.mp4", tmp_path / "window-2.mp4"]
+    for proxy in proxies:
+        proxy.write_bytes(b"proxy")
+    uploaded: list[Path] = []
+    deleted: list[str] = []
+    calls: list[dict[str, object]] = []
+    response = _plan("a" * 64)
+    windows = context_windows(ContextSelection(kind="source_context", source_start=10, source_end=140))
+    requests = [
+        EditorialContextWindowRequest(
+            window=window,
+            proxy_path=proxy,
+            source_sha256="a" * 64,
+            version_id="clip-01-v1",
+        )
+        for window, proxy in zip(windows, proxies, strict=True)
+    ]
+
+    class Files:
+        def upload(self, *, file: Path):
+            uploaded.append(file)
+            index = len(uploaded)
+            return SimpleNamespace(
+                name=f"files/editorial-{index}",
+                uri=f"gemini://editorial-{index}",
+                mime_type="video/mp4",
+                state="ACTIVE",
+            )
+
+        def delete(self, *, name: str):
+            deleted.append(name)
+
+    class Interactions:
+        def create(self, **options):
+            calls.append(options)
+            if len(calls) <= len(windows):
+                window = windows[len(calls) - 1]
+                payload = {
+                    "schema_version": 1,
+                    "source_sha256": "a" * 64,
+                    "version_id": "clip-01-v1",
+                    "window_id": window.id,
+                    "window_index": window.index,
+                    "window_count": window.count,
+                    "visible_sequence_summary": f"Visible evidence for {window.id}.",
+                    "evidence": [
+                        {
+                            "source_start": window.source_start,
+                            "source_end": min(window.source_end, window.source_start + 1),
+                            "visible_evidence": "The requested source action is visible.",
+                        }
+                    ],
+                }
+                return SimpleNamespace(output_text=json.dumps(payload), usage_metadata=None)
+            return SimpleNamespace(output_text=response.model_dump_json(), usage_metadata=None)
+
+    client = GeminiFileEditorialClient(
+        api_key="test-key",
+        model_name="gemini-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(files=Files(), interactions=Interactions()),
+        sleeper=lambda _seconds: None,
+        clock=lambda: 0.0,
+    )
+
+    result = client.analyze_windowed(requests, "complete ordered context")
+
+    assert result.response == response
+    assert uploaded == proxies
+    assert deleted == ["files/editorial-1", "files/editorial-2"]
+    assert [[part["type"] for part in call["input"]] for call in calls] == [
+        ["video", "text"],
+        ["video", "text"],
+        ["text"],
+    ]
+    assert [calls[0]["input"][0]["uri"], calls[1]["input"][0]["uri"]] == [
+        "gemini://editorial-1",
+        "gemini://editorial-2",
+    ]
+    assert "context-window-0002-of-0002" in calls[-1]["input"][0]["text"]
+
+
+def test_windowed_editorial_client_rejects_hash_mismatch_and_deletes_remote_file(tmp_path: Path) -> None:
+    proxy = tmp_path / "window.mp4"
+    proxy.write_bytes(b"proxy")
+    window = context_windows(ContextSelection(kind="source_context", source_start=10, source_end=130))[0]
+    request = EditorialContextWindowRequest(
+        window=window,
+        proxy_path=proxy,
+        source_sha256="a" * 64,
+        version_id="clip-01-v1",
+    )
+    deleted: list[str] = []
+
+    class Files:
+        def upload(self, *, file: Path):
+            assert file == proxy
+            return SimpleNamespace(
+                name="files/editorial-window",
+                uri="gemini://editorial-window",
+                mime_type="video/mp4",
+                state="ACTIVE",
+            )
+
+        def delete(self, *, name: str):
+            deleted.append(name)
+
+    class Interactions:
+        def create(self, **_options):
+            payload = {
+                "schema_version": 1,
+                "source_sha256": "b" * 64,
+                "version_id": "clip-01-v1",
+                "window_id": window.id,
+                "window_index": window.index,
+                "window_count": window.count,
+                "visible_sequence_summary": "Visible source evidence.",
+                "evidence": [],
+            }
+            return SimpleNamespace(output_text=json.dumps(payload), usage_metadata=None)
+
+    client = GeminiFileEditorialClient(
+        api_key="test-key",
+        model_name="gemini-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(files=Files(), interactions=Interactions()),
+        sleeper=lambda _seconds: None,
+        clock=lambda: 0.0,
+    )
+
+    with pytest.raises(EditorialResolutionError, match="does not match"):
+        client.analyze_windowed([request], "complete context")
+    assert deleted == ["files/editorial-window"]
 
 
 def test_gemini_editorial_client_deletes_remote_file_after_failure(tmp_path: Path) -> None:

@@ -101,11 +101,15 @@ Review the suggested raw excerpts one at a time:
 
 Continue after selecting at least one moment.
 
+The correction branch accepts selected/revised moments of any finite positive contiguous duration inside the source. Timed narration uses variable semantic speech/silence intervals, long evidence is divided into complete ordered windows, and local media work uses bounded duration-scaled limits. The product is still a candidate until the documented compatibility and real-source acceptance gates pass. Source intake accepts any positive duration through 30 minutes.
+
 ### 3. Create drafts
 
 Give all selected moments one shared direction. In Assisted mode, choose whether to add narration and on-screen text. Advanced mode reveals narration emphasis, text direction, voice, delivery, current-web research, and per-moment overrides.
 
 `Create video drafts` saves the direction and processes unfinished moments sequentially. Closing or refreshing the browser does not make the browser the job owner; the local server and project JSON hold the queue.
+
+While a long operation is running, `Stop after this step` saves a cooperative cancellation request. The current bounded local/provider unit finishes safely; completed artifacts are retained and the operation becomes retryable.
 
 ### 4. Review and export
 

@@ -30,17 +30,21 @@ from resono_clipper.reframe import (
     FaceBox,
     FaceSample,
     FramingPlan,
+    ReframeCancelled,
     Scene,
     SceneCrop,
     analyze_framing,
+    framing_windows,
 )
 from resono_clipper.render import (
     ExportService,
     FFmpegFullRenderer,
     FFmpegPreviewRenderer,
     PreviewService,
+    RenderError,
     build_preview_command,
     preview_path,
+    render_timeout_seconds,
     subtitle_path,
     tracked_crop_expression,
 )
@@ -161,6 +165,95 @@ def test_multiple_or_unreliable_faces_use_blurred_fit() -> None:
         assert plan.mode is FramingMode.FIT_BLUR
 
 
+def test_long_framing_is_split_into_observable_bounded_windows() -> None:
+    candidate = _candidate().model_copy(update={"coarse_end": 130.0, "end": 130.0})
+    source = _source()
+    source.duration_seconds = 130
+    detector_calls: list[tuple[float, float]] = []
+    progress: list[tuple[int, int, float, float]] = []
+
+    def scenes(_path: Path, start: float, end: float) -> list[Scene]:
+        detector_calls.append((start, end))
+        return [Scene(start, end)]
+
+    def samples(_path: Path, scene: Scene, _detector: object) -> list[FaceSample]:
+        return [
+            FaceSample(
+                time=scene.start + index * (scene.end - scene.start) / 4,
+                faces=(FaceBox(600, 100, 80, 100, 0.9),),
+            )
+            for index in range(4)
+        ]
+
+    plan = analyze_framing(
+        Path("fixture.mp4"),
+        candidate,
+        source,
+        scene_detector=scenes,
+        frame_sampler=samples,
+        face_detector=_FakeFaceDetector(),
+        progress=lambda done, total, window: progress.append(
+            (done, total, window.start, window.end)
+        ),
+    )
+
+    assert plan.mode is FramingMode.TRACKED_CROP
+    assert detector_calls == [
+        (0.0, 30.0),
+        (30.0, 60.0),
+        (60.0, 90.0),
+        (90.0, 120.0),
+        (120.0, 130.0),
+    ]
+    assert progress[-1] == (5, 5, 120.0, 130.0)
+    assert framing_windows(0, 130) == [
+        Scene(0.0, 30.0),
+        Scene(30.0, 60.0),
+        Scene(60.0, 90.0),
+        Scene(90.0, 120.0),
+        Scene(120.0, 130.0),
+    ]
+
+
+def test_framing_cancel_stops_before_the_next_bounded_window() -> None:
+    candidate = _candidate().model_copy(update={"coarse_end": 65.0, "end": 65.0})
+    source = _source()
+    source.duration_seconds = 65
+    cancelled = False
+    calls: list[tuple[float, float]] = []
+
+    def scenes(_path: Path, start: float, end: float) -> list[Scene]:
+        calls.append((start, end))
+        return [Scene(start, end)]
+
+    def samples(_path: Path, scene: Scene, _detector: object) -> list[FaceSample]:
+        return [
+            FaceSample(
+                time=scene.start + index * (scene.end - scene.start) / 4,
+                faces=(FaceBox(600, 100, 80, 100, 0.9),),
+            )
+            for index in range(4)
+        ]
+
+    def progress(_done: int, _total: int, _window: Scene) -> None:
+        nonlocal cancelled
+        cancelled = True
+
+    with pytest.raises(ReframeCancelled, match="cancelled"):
+        analyze_framing(
+            Path("fixture.mp4"),
+            candidate,
+            source,
+            scene_detector=scenes,
+            frame_sampler=samples,
+            face_detector=_FakeFaceDetector(),
+            progress=progress,
+            cancellation_requested=lambda: cancelled,
+        )
+
+    assert calls == [(0.0, 30.0)]
+
+
 def test_caption_grouping_breaks_for_punctuation_pause_length_and_escapes(tmp_path: Path) -> None:
     words = [
         TranscriptWord(text=" One", start=0.0, end=0.2),
@@ -256,6 +349,7 @@ def test_renderer_publishes_only_validated_preview_with_no_shell(tmp_path: Path)
             0,
             stdout=json.dumps(
                 {
+                    "format": {"duration": "3.0"},
                     "streams": [
                         {"codec_type": "video", "codec_name": "h264", "width": 540, "height": 960},
                         {"codec_type": "audio", "codec_name": "aac"},
@@ -276,6 +370,110 @@ def test_renderer_publishes_only_validated_preview_with_no_shell(tmp_path: Path)
 
     assert output.read_bytes() == b"rendered"
     assert [command[0] for command in commands] == ["ffmpeg", "ffprobe"]
+    assert not (tmp_path / ".preview.tmp.mp4").exists()
+
+
+def test_long_healthy_render_gets_work_scaled_time_and_stalled_unit_cleans_temporary_output(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    captions = tmp_path / "captions.ass"
+    captions.write_text("[Script Info]\n", encoding="utf-8")
+    output = tmp_path / "preview.mp4"
+    candidate = _candidate(FramingMode.FIT_BLUR).model_copy(
+        update={"coarse_end": 130.0, "end": 130.0}
+    )
+    observed_timeouts: list[int] = []
+
+    def healthy_runner(command, *_args, **kwargs):
+        observed_timeouts.append(kwargs["timeout"])
+        if command[0] == "ffmpeg":
+            Path(command[-1]).write_bytes(b"rendered")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps(
+                {
+                    "format": {"duration": "130.0"},
+                    "streams": [
+                        {"codec_type": "video", "codec_name": "h264", "width": 540, "height": 960},
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ]
+                }
+            ),
+            stderr="",
+        )
+
+    FFmpegPreviewRenderer(runner=healthy_runner).render(
+        source,
+        candidate,
+        FramingPlan(mode=FramingMode.FIT_BLUR, source_width=640, source_height=360),
+        captions,
+        output,
+        tmp_path / "render.jsonl",
+    )
+
+    assert output.read_bytes() == b"rendered"
+    assert observed_timeouts[0] == 1_040
+    assert observed_timeouts[0] > 900
+    assert render_timeout_seconds(130, full_resolution=True) == 1_560
+
+    stalled_output = tmp_path / "stalled.mp4"
+
+    def stalled_runner(command, *_args, **kwargs):
+        Path(command[-1]).write_bytes(b"partial")
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    with pytest.raises(RenderError, match="timed out"):
+        FFmpegPreviewRenderer(runner=stalled_runner).render(
+            source,
+            candidate,
+            FramingPlan(mode=FramingMode.FIT_BLUR, source_width=640, source_height=360),
+            captions,
+            stalled_output,
+            tmp_path / "render.jsonl",
+        )
+    assert not stalled_output.exists()
+    assert not (tmp_path / ".stalled.tmp.mp4").exists()
+
+
+def test_renderer_rejects_wrong_output_duration_before_atomic_publication(tmp_path: Path) -> None:
+    source = tmp_path / "source.mp4"
+    source.write_bytes(b"source")
+    captions = tmp_path / "captions.ass"
+    captions.write_text("[Script Info]\n", encoding="utf-8")
+    output = tmp_path / "preview.mp4"
+
+    def runner(command, *_args, **_kwargs):
+        if command[0] == "ffmpeg":
+            Path(command[-1]).write_bytes(b"wrong-duration")
+            return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(
+            command,
+            0,
+            stdout=json.dumps(
+                {
+                    "format": {"duration": "2.5"},
+                    "streams": [
+                        {"codec_type": "video", "codec_name": "h264", "width": 540, "height": 960},
+                        {"codec_type": "audio", "codec_name": "aac"},
+                    ],
+                }
+            ),
+            stderr="",
+        )
+
+    with pytest.raises(RenderError, match="validation failed"):
+        FFmpegPreviewRenderer(runner=runner).render(
+            source,
+            _candidate(FramingMode.FIT_BLUR),
+            FramingPlan(mode=FramingMode.FIT_BLUR, source_width=640, source_height=360),
+            captions,
+            output,
+            tmp_path / "render.jsonl",
+        )
+
+    assert not output.exists()
     assert not (tmp_path / ".preview.tmp.mp4").exists()
 
 
@@ -396,6 +594,61 @@ def test_preview_service_persists_framing_and_preview_from_selected_candidate(se
     assert Stage.PREVIEW in completed.completed_stages
 
 
+def test_preview_retry_resumes_after_the_last_valid_candidate_artifact(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    (project_dir / "source.mp4").write_bytes(b"source")
+    first = _candidate(FramingMode.FIT_BLUR).model_copy(
+        update={"preview_path": "previews/clip-01.mp4"}
+    )
+    second = _candidate().model_copy(update={"id": "clip-02"})
+    project = project_state(project_id)
+    project.candidates = [first, second]
+    project.completed_stages = [
+        Stage.INTAKE,
+        Stage.TRANSCRIPTION,
+        Stage.SELECTION,
+        Stage.BOUNDARIES,
+    ]
+    store.save(project)
+    preview_path(project_dir, first.id).write_bytes(b"preserved preview")
+    write_json_atomic(
+        transcript_path(project_dir),
+        TranscriptDocument(
+            model="none",
+            language="none",
+            duration_seconds=61,
+            segments=[],
+        ).model_dump(mode="json"),
+    )
+    framed: list[str] = []
+    rendered: list[str] = []
+
+    class FakeRenderer:
+        def render(self, _source, candidate, _plan, _subtitles, output, _log, has_audio=True):
+            rendered.append(candidate.id)
+            output.write_bytes(b"new preview")
+
+    def framing(_source, candidate, _info):
+        framed.append(candidate.id)
+        return FramingPlan(FramingMode.FIT_BLUR, 1280, 720)
+
+    service = PreviewService(
+        store,
+        settings,
+        framing_analyzer=framing,
+        renderer=FakeRenderer(),
+    )
+    service.begin(project_id)
+    completed = service.run_started(project_id)
+
+    assert completed.status is ProjectStatus.REVIEW
+    assert framed == ["clip-02"]
+    assert rendered == ["clip-02"]
+    assert preview_path(project_dir, first.id).read_bytes() == b"preserved preview"
+    assert preview_path(project_dir, second.id).read_bytes() == b"new preview"
+
+
 def test_analyze_endpoint_runs_pending_local_preview_after_selection(settings) -> None:
     store = ProjectStore(settings)
     project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
@@ -488,6 +741,44 @@ def test_review_snaps_boundaries_and_invalidates_only_its_preview(settings) -> N
     assert Stage.PREVIEW not in updated.completed_stages
 
 
+@pytest.mark.parametrize("end", [5.0, 19.0, 65.0])
+def test_visual_review_boundary_duration_is_not_globally_capped(settings, end: float) -> None:
+    store = ProjectStore(settings)
+    project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    (project_dir / "source.mp4").write_bytes(b"source")
+    project = project_state(project_id)
+    project.source.duration_seconds = 80
+    project.candidates = [
+        _candidate(FramingMode.FIT_BLUR).model_copy(
+            update={
+                "end": 40.0,
+                "coarse_end": 40.0,
+                "preview_path": "previews/clip-01.mp4",
+            }
+        )
+    ]
+    store.save(project)
+    write_json_atomic(
+        transcript_path(project_dir),
+        TranscriptDocument(
+            model="visual-only",
+            language="und",
+            duration_seconds=80,
+            segments=[],
+        ).model_dump(mode="json"),
+    )
+
+    updated, changed = CandidateReviewService(store).update(
+        project_id,
+        "clip-01",
+        CandidateUpdate(start=0.0, end=end),
+    )
+
+    assert changed is True
+    assert updated.candidates[0].start == 0.0
+    assert updated.candidates[0].end == end
+
+
 def test_review_rejects_boundary_change_after_editorial_history_begins(settings) -> None:
     store = ProjectStore(settings)
     project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
@@ -539,6 +830,7 @@ def test_export_service_renders_only_kept_and_uses_a_non_overwriting_path(settin
     assert completed.status is ProjectStatus.COMPLETE
     assert calls == ["clip-01"]
     assert existing.read_bytes() == b"do not overwrite"
+    assert source.read_bytes() == b"source that must remain unchanged"
     assert (settings.output_dir / project_id / "clip-01-2.mp4").read_bytes() == b"approved"
     assert completed.candidates[0].output_path == f"{project_id}/clip-01-2.mp4"
     assert completed.candidates[1].output_path is None

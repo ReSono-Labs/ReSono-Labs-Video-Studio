@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from pathlib import Path
 import subprocess
 from typing import Callable
@@ -14,9 +15,10 @@ from .projects import write_json_atomic
 from .reframe import ReframeError, detect_candidate_scenes
 
 
-MAX_SECTIONS = 8
 MAX_COVERAGE_SECONDS = 8.0
 MIN_SECTION_SECONDS = 3.0
+MAX_WINDOW_SECTIONS = 8
+WINDOW_OVERLAP_SECTIONS = 1
 FRAME_WIDTH = 540
 FRAME_TIMEOUT_SECONDS = 90
 
@@ -25,6 +27,24 @@ Runner = Callable[..., subprocess.CompletedProcess[str]]
 
 class FrameManifestError(RuntimeError):
     """A safe local source-frame extraction failure."""
+
+
+@dataclass(frozen=True)
+class ManifestWindow:
+    """One deterministic provider-sized view of a complete local manifest."""
+
+    id: str
+    index: int
+    count: int
+    version_id: str
+    source_sha256: str
+    source_start: float
+    source_end: float
+    sections: tuple[SourceFrameSection, ...]
+
+    @property
+    def section_ids(self) -> tuple[str, ...]:
+        return tuple(section.id for section in self.sections)
 
 
 def manifest_path(project_dir: Path, version_id: str) -> Path:
@@ -58,7 +78,7 @@ def create_source_frame_manifest(
     *,
     runner: Runner = subprocess.run,
 ) -> SourceFrameManifest:
-    """Partition a chosen short and extract only its source screenshots locally."""
+    """Partition the complete chosen interval and extract source screenshots locally."""
 
     path = manifest_path(project_dir, version.id)
     boundaries, reasons = _section_boundaries(source_path, version.source_start, version.source_end)
@@ -89,6 +109,7 @@ def create_source_frame_manifest(
         )
     try:
         manifest = SourceFrameManifest(
+            schema_version=2,
             version_id=version.id,
             source_sha256=version.source_sha256,
             source_start=version.source_start,
@@ -132,7 +153,7 @@ def _matches_version(manifest: SourceFrameManifest, version: RevisionVersion, pr
         return False
     return all(
         (project_dir / section.source_frame_path).is_file()
-        and section.source_end - section.source_start >= MIN_SECTION_SECONDS - 0.01
+        and section.source_end - section.source_start <= MAX_COVERAGE_SECONDS + 0.01
         for section in manifest.sections
     )
 
@@ -154,7 +175,7 @@ def _section_boundaries(source_path: Path, start: float, end: float) -> tuple[li
 
 
 def _limit_and_cover_boundaries(start: float, end: float, changes: list[float]) -> list[float]:
-    """Retain local visual changes, then fill long gaps without exceeding eight sections."""
+    """Retain meaningful local changes and fill every long uncovered interval."""
 
     raw_candidates = sorted({round(value, 6) for value in changes if start < value < end})
     candidates: list[float] = []
@@ -164,29 +185,99 @@ def _limit_and_cover_boundaries(start: float, end: float, changes: list[float]) 
             continue
         candidates.append(value)
         previous = value
-    if len(candidates) > MAX_SECTIONS - 1:
-        candidates = _evenly_select(candidates, MAX_SECTIONS - 1)
     boundaries = [start, *candidates, end]
-    while len(boundaries) - 1 < MAX_SECTIONS:
-        longest_index = max(range(len(boundaries) - 1), key=lambda index: boundaries[index + 1] - boundaries[index])
-        left, right = boundaries[longest_index], boundaries[longest_index + 1]
-        if right - left <= MAX_COVERAGE_SECONDS + 0.01 or right - left < MIN_SECTION_SECONDS * 2:
-            break
-        midpoint = round((left + right) / 2, 6)
-        if midpoint <= left + 0.01 or midpoint >= right - 0.01:
-            break
-        boundaries.insert(longest_index + 1, midpoint)
-    return [round(value, 6) for value in boundaries]
+    complete: list[float] = [boundaries[0]]
+    for left, right in zip(boundaries, boundaries[1:]):
+        duration = right - left
+        section_count = max(1, math.ceil(duration / MAX_COVERAGE_SECONDS))
+        if section_count > 1 and duration / section_count < MIN_SECTION_SECONDS:
+            section_count = max(1, math.floor(duration / MIN_SECTION_SECONDS))
+        for part in range(1, section_count):
+            complete.append(round(left + duration * part / section_count, 6))
+        complete.append(right)
+    return [round(value, 6) for value in complete]
 
 
-def _evenly_select(values: list[float], limit: int) -> list[float]:
-    if len(values) <= limit:
-        return values
-    selected: list[float] = []
-    for index in range(limit):
-        position = round(index * (len(values) - 1) / max(limit - 1, 1))
-        selected.append(values[position])
-    return sorted(set(selected))
+def manifest_windows(
+    manifest: SourceFrameManifest,
+    *,
+    max_sections: int = MAX_WINDOW_SECTIONS,
+    overlap_sections: int = WINDOW_OVERLAP_SECTIONS,
+) -> tuple[ManifestWindow, ...]:
+    """Reconstruct stable bounded windows whose ordered union is the manifest."""
+
+    if max_sections < 1 or overlap_sections < 0 or overlap_sections >= max_sections:
+        raise FrameManifestError("The source-frame window settings are invalid.")
+    section_count = len(manifest.sections)
+    ranges: list[tuple[int, int]] = []
+    start = 0
+    while start < section_count:
+        end = min(section_count, start + max_sections)
+        ranges.append((start, end))
+        if end == section_count:
+            break
+        start = end - overlap_sections
+    count = len(ranges)
+    windows = tuple(
+        ManifestWindow(
+            id=f"{manifest.version_id}-window-{index:04d}-of-{count:04d}",
+            index=index,
+            count=count,
+            version_id=manifest.version_id,
+            source_sha256=manifest.source_sha256,
+            source_start=manifest.sections[start].source_start,
+            source_end=manifest.sections[end - 1].source_end,
+            sections=tuple(manifest.sections[start:end]),
+        )
+        for index, (start, end) in enumerate(ranges, start=1)
+    )
+    validate_manifest_windows(
+        manifest,
+        windows,
+        max_sections=max_sections,
+        overlap_sections=overlap_sections,
+    )
+    return windows
+
+
+def validate_manifest_windows(
+    manifest: SourceFrameManifest,
+    windows: tuple[ManifestWindow, ...] | list[ManifestWindow],
+    *,
+    max_sections: int = MAX_WINDOW_SECTIONS,
+    overlap_sections: int = WINDOW_OVERLAP_SECTIONS,
+) -> None:
+    """Reject a missing, duplicated, reordered, or foreign manifest window."""
+
+    if not windows:
+        raise FrameManifestError("The source-frame windows are incomplete.")
+    expected_ranges: list[tuple[int, int]] = []
+    start = 0
+    while start < len(manifest.sections):
+        end = min(len(manifest.sections), start + max_sections)
+        expected_ranges.append((start, end))
+        if end == len(manifest.sections):
+            break
+        start = end - overlap_sections
+    if len(windows) != len(expected_ranges):
+        raise FrameManifestError("The source-frame windows are incomplete.")
+    for expected_index, (window, (left, right)) in enumerate(
+        zip(windows, expected_ranges, strict=True),
+        start=1,
+    ):
+        expected_sections = tuple(manifest.sections[left:right])
+        expected_id = f"{manifest.version_id}-window-{expected_index:04d}-of-{len(expected_ranges):04d}"
+        if (
+            window.id != expected_id
+            or window.index != expected_index
+            or window.count != len(expected_ranges)
+            or window.version_id != manifest.version_id
+            or window.source_sha256 != manifest.source_sha256
+            or window.sections != expected_sections
+            or abs(window.source_start - expected_sections[0].source_start) > 0.01
+            or abs(window.source_end - expected_sections[-1].source_end) > 0.01
+        ):
+            raise FrameManifestError("The source-frame windows do not match the complete local manifest.")
 
 
 def _sample_time(left: float, right: float, *, is_opening: bool, is_closing: bool) -> float:

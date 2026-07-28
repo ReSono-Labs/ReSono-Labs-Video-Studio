@@ -161,15 +161,17 @@ The application no longer asks Gemini for “up to six.” It retains every stro
 
 ### Known duration limitation
 
-The current implementation is **not duration-agnostic end to end**:
+The correction branch has removed the known deterministic output-duration bindings:
 
-- initial candidate selection accepts only complete 20–60-second excerpts;
-- editorial boundary revisions also enforce one contiguous 20–60-second range; and
-- the current timed-narration treatment requires exactly four 9–11-second beats, so narrated drafts are strongly biased toward approximately 40 seconds.
+- selection, local boundary review, and editorial revision now accept any finite positive contiguous interval inside the source;
+- long transcript evidence is deterministically sampled across the complete source rather than copied without a bound;
+- timed narration uses a variable complete semantic timeline with bounded Gemini speech segments and explicit visually justified silence;
+- framing runs in observable 30-second windows; and
+- media extraction, proxy creation, Gemini file processing, preview rendering, and export use documented work-scaled safety timeouts instead of a fixed whole-job deadline.
 
-These are hard backend validation rules, not merely recommendations or UI defaults. The saved strategy may recommend a different duration, but the current renderer path will still enforce these limits. Source intake itself has no minimum duration and accepts valid videos up to 30 minutes.
+Source intake has no minimum duration and accepts valid videos up to 30 minutes. Bounded provider requests, per-unit timeouts, retry limits, and the 30-minute source ceiling remain safety controls; none is a universal final-output duration rule.
 
-The limits can be changed in code, but there is intentionally no single duration setting that pretends the rest of the pipeline is adaptive. A safe change must update the selection prompt and boundary correction in `select.py`, manual timing validation in `review.py`, editorial-plan validation in `revise.py`, the beat schema/pacing/render path in `narration.py`, and their tests and governing documentation together. Until that coordinated change is implemented and validated, this project should not be described as duration-agnostic output.
+The owner approved the coordinated correction in `GROUNDING-BASELINE.md` (`GB-DA-001-v0.2`). Its target is any positive contiguous output interval inside the source, variable source-evidenced semantic narration segments, explicit intentional silence, candidate-relative timing, bounded ordered visual/context windows, and per-work-unit safety timeouts. Gemini remains the only synthetic voice. The deterministic compatibility gate passes; the implementation remains a candidate until the owner-authorized real approximately 65-second acceptance run passes.
 
 ### 5. Select source moments
 
@@ -278,7 +280,7 @@ These are decision aids, not guaranteed formulas for views or virality. Source f
 - Draft planning uploads labeled screenshots from one bounded clip, not the full source.
 - Current web research runs only when explicitly enabled.
 - Built-in voice choices are allow-listed. Assisted uses the recommended default; Advanced may choose a listed voice and delivery. There is no voice upload, imitation, or cloning.
-- A normal timed draft makes one initial TTS request for each exact beat, reuses an unchanged beat within the draft, uses only bounded local tempo correction, and stops at the disclosed eight-request ceiling.
+- The runtime makes one initial TTS request per validated semantic speech segment, reuses unchanged exact Gemini PCM during correction, and scales the disclosed work allowance without turning it into a final-output duration cap.
 - Gemini receives no shell, raw FFmpeg arguments, arbitrary filesystem access, social account, or publishing authority.
 - No database, Redis, queue, Docker requirement, account, authentication, analytics dashboard, or automatic posting exists.
 - `work/`, `outputs/`, `.env`, `.venv/`, caches, logs, and media artifacts are excluded from Git.

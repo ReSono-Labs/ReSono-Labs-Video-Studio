@@ -5,16 +5,24 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
 import subprocess
 import time
 from typing import Callable, Protocol
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .captions import write_ass_captions
 from .config import Settings
-from .editorial import ContextSelection, EditorialError, EditorialLedgerService
+from .editorial import (
+    MAX_CONTEXT_WINDOW_SECONDS,
+    ContextWindow,
+    ContextSelection,
+    EditorialError,
+    EditorialLedgerService,
+    context_windows,
+)
 from .models import (
     CandidateRevisionHistory,
     ClipCandidate,
@@ -36,6 +44,7 @@ from .models import (
     Stage,
     TranscriptWord,
 )
+from .media import scaled_media_work_timeout
 from .projects import ProjectNotFoundError, ProjectStateError, ProjectStore
 from .reframe import analyze_framing
 from .render import (
@@ -50,11 +59,11 @@ from .select import REMOTE_DELETE_RETRY_SECONDS, REMOTE_POLL_SECONDS, REMOTE_PRO
 from .transcribe import TranscriptionError, load_transcript
 
 
-CONTEXT_PROXY_TIMEOUT_SECONDS = 900
+CONTEXT_PROXY_SECONDS_PER_MEDIA_SECOND = 4.0
+MIN_CONTEXT_PROXY_TIMEOUT_SECONDS = 120
 CONTEXT_TOLERANCE_SECONDS = 0.05
-MIN_CLIP_SECONDS = 20.0
-MAX_CLIP_SECONDS = 60.0
-
+MAX_EDITORIAL_TRANSCRIPT_LINES_PER_WINDOW = 400
+EDITORIAL_TRANSCRIPT_WINDOW_WORDS = 20
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 Sleeper = Callable[[float], None]
 Clock = Callable[[], float]
@@ -87,17 +96,60 @@ class EditorialUploadDisclosure:
     source_start: float
     source_end: float
     note_count: int
+    window_count: int
+    max_window_seconds: float
+    windows: tuple[ContextWindow, ...]
 
     @property
     def duration_seconds(self) -> float:
         return self.source_end - self.source_start
 
 
+@dataclass(frozen=True)
+class EditorialContextWindowRequest:
+    """One locally identified video proxy request; never durable remote state."""
+
+    window: ContextWindow
+    proxy_path: Path
+    source_sha256: str
+    version_id: str
+    transcript_evidence: tuple[str, ...] = ()
+    transcript_compacted: bool = False
+
+
+class _EditorialWindowEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source_start: float = Field(ge=0)
+    source_end: float = Field(gt=0)
+    visible_evidence: str = Field(min_length=3, max_length=300)
+
+
+class _EditorialWindowAnalysis(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = Field(ge=1, le=1)
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version_id: str = Field(pattern=r"^clip-[0-9]{2}-v[1-9][0-9]*$")
+    window_id: str = Field(min_length=1, max_length=100)
+    window_index: int = Field(ge=1)
+    window_count: int = Field(ge=1)
+    visible_sequence_summary: str = Field(min_length=3, max_length=500)
+    evidence: list[_EditorialWindowEvidence] = Field(default_factory=list, max_length=12)
+
+
 class GeminiEditorialClient(Protocol):
-    """Small remote test seam; Gemini sees a video and returns only strict JSON."""
+    """Small remote test seam; Gemini sees ordered videos and returns strict JSON."""
 
     def analyze(self, proxy_path: Path, prompt: str) -> EditorialPlanResult:
-        """Analyze one bounded proxy and delete its remote file before returning."""
+        """Analyze one bounded proxy and delete its remote file."""
+
+    def analyze_windowed(
+        self,
+        requests: list[EditorialContextWindowRequest],
+        prompt: str,
+    ) -> EditorialPlanResult:
+        """Analyze each bounded video independently, then aggregate locally."""
 
 
 class GeminiFileEditorialClient:
@@ -119,20 +171,28 @@ class GeminiFileEditorialClient:
 
     def analyze(self, proxy_path: Path, prompt: str) -> EditorialPlanResult:
         client = self._create_client()
-        remote_file: object | None = None
+        if not isinstance(proxy_path, Path):
+            raise EditorialResolutionError("The bounded editorial context is unavailable. Nothing was changed.")
+        proxy_paths = (proxy_path,)
+        remote_files: list[object] = []
         result: EditorialPlanResult | None = None
         failure: EditorialResolutionError | None = None
         try:
-            remote_file = client.files.upload(file=proxy_path)
-            remote_file = self._wait_until_active(client, remote_file)
+            for path in proxy_paths:
+                remote_file = client.files.upload(file=path)
+                remote_files.append(remote_file)
+                remote_files[-1] = self._wait_until_active(client, remote_file)
             interaction = client.interactions.create(
                 model=self._model_name,
                 input=[
-                    {
-                        "type": "video",
-                        "uri": str(getattr(remote_file, "uri")),
-                        "mime_type": str(getattr(remote_file, "mime_type")),
-                    },
+                    *[
+                        {
+                            "type": "video",
+                            "uri": str(getattr(remote_file, "uri")),
+                            "mime_type": str(getattr(remote_file, "mime_type")),
+                        }
+                        for remote_file in remote_files
+                    ],
                     {"type": "text", "text": prompt},
                 ],
                 response_format={
@@ -159,12 +219,108 @@ class GeminiFileEditorialClient:
         except Exception:
             failure = EditorialResolutionError("Gemini could not review this clip. Nothing was changed. Try again.")
 
-        deletion_warning = self._delete_remote_file(client, remote_file) if remote_file is not None else None
+        deletion_warnings = [
+            warning
+            for remote_file in remote_files
+            if (warning := self._delete_remote_file(client, remote_file)) is not None
+        ]
+        deletion_warning = " ".join(dict.fromkeys(deletion_warnings)) or None
         if failure is not None:
             raise GeminiEditorialError(str(failure), deletion_warning=deletion_warning) from failure
         if result is None:
             raise GeminiEditorialError("Gemini could not review this clip. Nothing was changed. Try again.", deletion_warning)
         return EditorialPlanResult(response=result.response, usage=result.usage, deletion_warning=deletion_warning)
+
+    def analyze_windowed(
+        self,
+        requests: list[EditorialContextWindowRequest],
+        prompt: str,
+    ) -> EditorialPlanResult:
+        if not requests:
+            raise EditorialResolutionError("The bounded editorial context is unavailable. Nothing was changed.")
+        client = self._create_client()
+        analyses: list[_EditorialWindowAnalysis] = []
+        usages: list[ProviderUsage] = []
+        deletion_warnings: list[str] = []
+        try:
+            for request in requests:
+                remote_file: object | None = None
+                try:
+                    remote_file = client.files.upload(file=request.proxy_path)
+                    remote_file = self._wait_until_active(client, remote_file)
+                    interaction = client.interactions.create(
+                        model=self._model_name,
+                        input=[
+                            {
+                                "type": "video",
+                                "uri": str(getattr(remote_file, "uri")),
+                                "mime_type": str(getattr(remote_file, "mime_type")),
+                            },
+                            {"type": "text", "text": _editorial_window_prompt(request, prompt)},
+                        ],
+                        response_format={
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": _EditorialWindowAnalysis.model_json_schema(),
+                        },
+                    )
+                    raw_text = getattr(interaction, "output_text", None)
+                    if not isinstance(raw_text, str) or not raw_text.strip():
+                        raise EditorialResolutionError(
+                            "Gemini did not return a complete editorial context window. Nothing was changed."
+                        )
+                    analysis = _EditorialWindowAnalysis.model_validate_json(raw_text)
+                    _validate_editorial_window_analysis(request, analysis)
+                    analyses.append(analysis)
+                    if (usage := _provider_usage(interaction)) is not None:
+                        usages.append(usage)
+                finally:
+                    if remote_file is not None:
+                        if (warning := self._delete_remote_file(client, remote_file)) is not None:
+                            deletion_warnings.append(warning)
+
+            interaction = client.interactions.create(
+                model=self._model_name,
+                input=[
+                    {
+                        "type": "text",
+                        "text": prompt + "\n\n" + _editorial_aggregation_prompt(requests, analyses),
+                    }
+                ],
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": GeminiEditorialResponse.model_json_schema(),
+                },
+            )
+            raw_text = getattr(interaction, "output_text", None)
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                raise EditorialResolutionError("Gemini did not return a usable edit plan. Try again.")
+            response = GeminiEditorialResponse.model_validate_json(raw_text)
+            if (usage := _provider_usage(interaction)) is not None:
+                usages.append(usage)
+            return EditorialPlanResult(
+                response=response,
+                usage=_sum_editorial_usage(usages),
+                deletion_warning=" ".join(dict.fromkeys(deletion_warnings)) or None,
+            )
+        except EditorialResolutionError as error:
+            raise GeminiEditorialError(
+                str(error),
+                deletion_warning=" ".join(dict.fromkeys(deletion_warnings)) or None,
+            ) from error
+        except ValidationError as error:
+            raise GeminiEditorialError(
+                "Gemini returned invalid bounded editorial evidence ("
+                + _validation_summary(error)
+                + "). Nothing was changed.",
+                deletion_warning=" ".join(dict.fromkeys(deletion_warnings)) or None,
+            ) from error
+        except Exception as error:
+            raise GeminiEditorialError(
+                "Gemini could not review this clip. Nothing was changed. Try again.",
+                deletion_warning=" ".join(dict.fromkeys(deletion_warnings)) or None,
+            ) from error
 
     def _create_client(self) -> object:
         factory = self._client_factory
@@ -213,8 +369,137 @@ class GeminiFileEditorialClient:
         return "Gemini completed the review, but deletion of its temporary remote file could not be confirmed."
 
 
-def editorial_proxy_path(project_dir: Path, version_id: str) -> Path:
-    return project_dir / "editorial" / "proxies" / f"{version_id}-context.mp4"
+def _editorial_window_prompt(request: EditorialContextWindowRequest, final_prompt: str) -> str:
+    window = request.window
+    return "\n".join(
+        [
+            "This is an independent bounded evidence pass for a later local editorial aggregation.",
+            "Analyze only the uploaded window. Do not make the final edit decision yet.",
+            "Return only JSON matching the supplied window-analysis schema and copy every identity exactly.",
+            f"schema_version: 1",
+            f"source_sha256: {request.source_sha256}",
+            f"version_id: {request.version_id}",
+            f"window_id: {window.id}",
+            f"window_index: {window.index}",
+            f"window_count: {window.count}",
+            f"window_source_range: {window.source_start:.6f}-{window.source_end:.6f}",
+            "Every evidence range must be finite, ordered, and inside this exact window.",
+            (
+                "Verbatim local transcript evidence"
+                + (" (deterministic ordered samples spanning this window)" if request.transcript_compacted else "")
+                + ": "
+                + (" ".join(request.transcript_evidence) if request.transcript_evidence else "none")
+            ),
+            "The following final-planning context is supplied only to determine what visible evidence is relevant:",
+            final_prompt,
+        ]
+    )
+
+
+def _validate_editorial_window_analysis(
+    request: EditorialContextWindowRequest,
+    analysis: _EditorialWindowAnalysis,
+) -> None:
+    window = request.window
+    if (
+        analysis.schema_version != 1
+        or analysis.source_sha256 != request.source_sha256
+        or analysis.version_id != request.version_id
+        or analysis.window_id != window.id
+        or analysis.window_index != window.index
+        or analysis.window_count != window.count
+        or any(
+            not math.isfinite(evidence.source_start)
+            or not math.isfinite(evidence.source_end)
+            or evidence.source_start < window.source_start - CONTEXT_TOLERANCE_SECONDS
+            or evidence.source_end > window.source_end + CONTEXT_TOLERANCE_SECONDS
+            or evidence.source_start >= evidence.source_end
+            for evidence in analysis.evidence
+        )
+    ):
+        raise EditorialResolutionError(
+            "Gemini returned an editorial window that does not match the complete local context."
+        )
+
+
+def _editorial_aggregation_prompt(
+    requests: list[EditorialContextWindowRequest],
+    analyses: list[_EditorialWindowAnalysis],
+) -> str:
+    if len(requests) != len(analyses):
+        raise EditorialResolutionError("The editorial context-window analysis is incomplete. Nothing was changed.")
+    for request, analysis in zip(requests, analyses, strict=True):
+        _validate_editorial_window_analysis(request, analysis)
+    return "\n".join(
+        [
+            "Complete locally validated editorial evidence follows.",
+            "The independent windows are in exact source order; their ordered union covers the complete selected context.",
+            "Adjacent windows deliberately repeat five seconds. Deduplicate overlap evidence, use every window, and do not rely on remote conversation memory.",
+            "Return the final strict editorial response now.",
+            "Window analyses: "
+            + json.dumps(
+                [
+                    {
+                        "window_id": analysis.window_id,
+                        "window_index": analysis.window_index,
+                        "window_count": analysis.window_count,
+                        "source_start": request.window.source_start,
+                        "source_end": request.window.source_end,
+                        "visible_sequence_summary": analysis.visible_sequence_summary,
+                        "evidence": [item.model_dump(mode="json") for item in analysis.evidence],
+                    }
+                    for request, analysis in zip(requests, analyses, strict=True)
+                ],
+                ensure_ascii=False,
+            ),
+        ]
+    )
+
+
+def _sum_editorial_usage(usages: list[ProviderUsage]) -> ProviderUsage | None:
+    if not usages:
+        return None
+
+    def summed(field: str) -> int | None:
+        values = [getattr(usage, field) for usage in usages]
+        return sum(value for value in values if value is not None) if any(value is not None for value in values) else None
+
+    return ProviderUsage(
+        input_tokens=summed("input_tokens"),
+        output_tokens=summed("output_tokens"),
+        total_tokens=summed("total_tokens"),
+    )
+
+
+def editorial_proxy_path(
+    project_dir: Path,
+    version_id: str,
+    *,
+    window_index: int | None = None,
+    window_count: int | None = None,
+) -> Path:
+    if window_index is None and window_count is None:
+        name = f"{version_id}-context.mp4"
+    elif window_index is not None and window_count is not None and 1 <= window_index <= window_count:
+        name = f"{version_id}-context-window-{window_index:04d}-of-{window_count:04d}.mp4"
+    else:
+        raise EditorialResolutionError("The editorial context window identity is invalid.")
+    return project_dir / "editorial" / "proxies" / name
+
+
+def editorial_proxy_paths(project_dir: Path, version_id: str, context: ContextSelection) -> tuple[Path, ...]:
+    windows = context_windows(context)
+    if len(windows) == 1:
+        return (editorial_proxy_path(project_dir, version_id),)
+    return tuple(
+        editorial_proxy_path(
+            project_dir,
+            version_id,
+            window_index=window.index,
+            window_count=window.count,
+        )
+        for window in windows
+    )
 
 
 def editorial_preview_path(project_dir: Path, version_id: str) -> Path:
@@ -271,8 +556,13 @@ def create_context_proxy(
         "+faststart",
         str(temporary_path),
     ]
+    timeout_seconds = scaled_media_work_timeout(
+        context.duration_seconds,
+        seconds_per_media_second=CONTEXT_PROXY_SECONDS_PER_MEDIA_SECOND,
+        minimum_seconds=MIN_CONTEXT_PROXY_TIMEOUT_SECONDS,
+    )
     try:
-        runner(command, check=True, capture_output=True, text=True, timeout=CONTEXT_PROXY_TIMEOUT_SECONDS)
+        runner(command, check=True, capture_output=True, text=True, timeout=timeout_seconds)
         if not temporary_path.is_file() or temporary_path.stat().st_size == 0:
             raise EditorialResolutionError("The limited AI review copy was not created safely. Nothing was changed.")
         temporary_path.replace(output_path)
@@ -312,6 +602,7 @@ class EditorialRevisionService:
     def disclosure(self, project_id: str, candidate_id: str) -> EditorialUploadDisclosure:
         project, history, version, notes, context = self._resolution_inputs(project_id, candidate_id)
         del project, history
+        windows = context_windows(context)
         return EditorialUploadDisclosure(
             candidate_id=candidate_id,
             version_id=version.id,
@@ -319,6 +610,9 @@ class EditorialRevisionService:
             source_start=context.source_start,
             source_end=context.source_end,
             note_count=len(notes),
+            window_count=len(windows),
+            max_window_seconds=MAX_CONTEXT_WINDOW_SECONDS,
+            windows=windows,
         )
 
     def begin(self, project_id: str, candidate_id: str) -> tuple[ProjectState, bool]:
@@ -355,16 +649,42 @@ class EditorialRevisionService:
             project_dir = self._store.project_dir(project.id)
             source_path = _project_source_path(project, project_dir)
             _verify_source_hash(source_path, project.source.sha256)
-            proxy_path = editorial_proxy_path(project_dir, version.id)
-            if not proxy_path.is_file() or proxy_path.stat().st_size == 0:
-                create_context_proxy(source_path, context, proxy_path, runner=self._runner)
+            windows = context_windows(context)
+            proxy_paths = editorial_proxy_paths(project_dir, version.id, context)
+            for window, proxy_path in zip(windows, proxy_paths, strict=True):
+                if not proxy_path.is_file() or proxy_path.stat().st_size == 0:
+                    create_context_proxy(source_path, window.as_selection(), proxy_path, runner=self._runner)
             client = self._client_factory(api_key, self._settings.gemini_model)
             brief = self._ledger.load_brief(project_id)
             words = [word for segment in load_transcript(project_dir).segments for word in segment.words]
-            response = client.analyze(
-                proxy_path,
-                build_editorial_prompt(project, version, notes, context, brief, words),
+            prompt = build_editorial_prompt(
+                project,
+                version,
+                notes,
+                context,
+                brief,
+                words,
+                include_transcript=len(proxy_paths) == 1,
             )
+            if len(proxy_paths) == 1:
+                response = client.analyze(proxy_paths[0], prompt)
+            else:
+                requests = []
+                for window, proxy_path in zip(windows, proxy_paths, strict=True):
+                    transcript_lines, compacted = _bounded_editorial_transcript_lines(
+                        _words_in_range(words, window.source_start, window.source_end)
+                    )
+                    requests.append(
+                        EditorialContextWindowRequest(
+                            window=window,
+                            proxy_path=proxy_path,
+                            source_sha256=project.source.sha256,
+                            version_id=version.id,
+                            transcript_evidence=tuple(transcript_lines),
+                            transcript_compacted=compacted,
+                        )
+                    )
+                response = client.analyze_windowed(requests, prompt)
             plan = validate_editorial_response(project, version, notes, context, brief, words, response.response)
             next_version = _next_version(project, history, version, notes, plan, context, response.usage)
             if plan.action is EditorialAction.ADJUST_CONTIGUOUS_RANGE:
@@ -554,9 +874,12 @@ def build_editorial_prompt(
     context: ContextSelection,
     brief: EditorialBrief,
     words: list[TranscriptWord],
+    *,
+    include_transcript: bool = True,
 ) -> str:
     """Ask Gemini to make one grounded plan, never to operate the local editor."""
 
+    windows = context_windows(context)
     transcript_words = _words_in_range(words, context.source_start, context.source_end)
     visual_only = not transcript_words
     brief_summary = json.dumps(
@@ -578,13 +901,16 @@ def build_editorial_prompt(
         f"- {note.intent.value} at source {note.source_time:.2f}s: {note.text.strip() or '(no extra text)'}"
         for note in notes
     ]
-    transcript_lines = [f"[{word.start:.2f}-{word.end:.2f}] {word.text}" for word in transcript_words]
+    transcript_lines, transcript_compacted = _bounded_editorial_transcript_lines(transcript_words)
+    if not include_transcript:
+        transcript_lines = []
     return "\n".join(
         [
             "You are the editorial analyst for one purpose-built short-video revision.",
-            "Analyze only the uploaded bounded video. Return only JSON that matches the supplied schema.",
+            "Analyze only the uploaded bounded video window or ordered video windows. Return only JSON that matches the supplied schema.",
+            "When multiple windows are uploaded, they overlap deliberately and their ordered union is the complete context. Treat repeated overlap as the same source evidence, preserve order, and do not omit a later window.",
             "You cannot edit files, run commands, generate voice, music, B-roll, captions that were not spoken, effects, transitions, posts, or publishing instructions.",
-            "Choose only one contiguous final source range between 20 and 60 seconds inside the uploaded context.",
+            "Choose only one finite positive contiguous final source range inside the complete uploaded context. Use the user's request, evidence, and complete idea or visual sequence; do not impose a universal duration target.",
             "An overlay is one short factual on-screen label, not dialogue or a spoken caption. It must have evidence from the video/transcript and its start/end are seconds relative to the final short.",
             "Use evidence.supports='boundary' for the clip decision and evidence.supports='overlay' for every on-screen label.",
             "Use approve_as_is only when no boundary, overlay, caption, or audio change is needed. Use needs_user_clarification when the request cannot be supported truthfully.",
@@ -593,15 +919,73 @@ def build_editorial_prompt(
             f"Candidate ID: {version.id.split('-v', maxsplit=1)[0]}",
             f"Current version ID: {version.id}",
             f"Uploaded source context: {context.source_start:.2f}s–{context.source_end:.2f}s",
+            "Uploaded context windows: "
+            + json.dumps(
+                [
+                    {
+                        "window_id": window.id,
+                        "index": window.index,
+                        "count": window.count,
+                        "source_start": window.source_start,
+                        "source_end": window.source_end,
+                    }
+                    for window in windows
+                ],
+                ensure_ascii=False,
+            ),
             f"Current short: {version.source_start:.2f}s–{version.source_end:.2f}s",
             f"Source has audio: {'yes' if project.source.has_audio else 'no'}",
             f"Spoken captions available: {'no; this is visual-only' if visual_only else 'yes; only verbatim local words may be captioned'}",
             "User requests:",
             *note_lines,
             "Editorial brief: " + brief_summary,
-            "Relevant local transcript:" if transcript_lines else "No usable local speech transcript exists; use visual evidence only.",
+            (
+                "Relevant local transcript"
+                + (" (deterministic ordered samples spanning the complete context)" if transcript_compacted else "")
+                + ":"
+                if transcript_lines
+                else "Transcript evidence is supplied independently inside each bounded window."
+                if not include_transcript and not visual_only
+                else "No usable local speech transcript exists; use visual evidence only."
+            ),
             *transcript_lines,
         ]
+    )
+
+
+def _bounded_editorial_transcript_lines(
+    words: list[TranscriptWord],
+) -> tuple[list[str], bool]:
+    """Return bounded verbatim evidence distributed across one context window."""
+
+    if len(words) <= MAX_EDITORIAL_TRANSCRIPT_LINES_PER_WINDOW:
+        selected = words
+        compacted = False
+    else:
+        window_count = max(
+            2,
+            MAX_EDITORIAL_TRANSCRIPT_LINES_PER_WINDOW // EDITORIAL_TRANSCRIPT_WINDOW_WORDS,
+        )
+        max_start = max(0, len(words) - EDITORIAL_TRANSCRIPT_WINDOW_WORDS)
+        starts = {
+            round(index * max_start / (window_count - 1))
+            for index in range(window_count)
+        }
+        indices = sorted(
+            {
+                word_index
+                for start in starts
+                for word_index in range(
+                    start,
+                    min(start + EDITORIAL_TRANSCRIPT_WINDOW_WORDS, len(words)),
+                )
+            }
+        )
+        selected = [words[index] for index in indices]
+        compacted = True
+    return (
+        [f"[{word.start:.2f}-{word.end:.2f}] {word.text.strip()}" for word in selected],
+        compacted,
     )
 
 
@@ -626,11 +1010,15 @@ def validate_editorial_response(
     if plan.action is EditorialAction.NEEDS_USER_CLARIFICATION:
         return plan
     assert plan.source_start is not None and plan.source_end is not None
+    if not (
+        math.isfinite(plan.source_start)
+        and math.isfinite(plan.source_end)
+        and 0 <= plan.source_start < plan.source_end <= project.source.duration_seconds
+    ):
+        raise EditorialResolutionError("Gemini proposed invalid clip boundaries. Nothing was changed.")
     duration = plan.source_end - plan.source_start
     if plan.source_start < context.source_start - CONTEXT_TOLERANCE_SECONDS or plan.source_end > context.source_end + CONTEXT_TOLERANCE_SECONDS:
         raise EditorialResolutionError("Gemini proposed boundaries outside the clip that was uploaded. Nothing was changed.")
-    if duration < MIN_CLIP_SECONDS or duration > MAX_CLIP_SECONDS:
-        raise EditorialResolutionError("Gemini proposed a clip outside the supported 20–60 second range. Nothing was changed.")
     if any(
         evidence.start < plan.source_start - CONTEXT_TOLERANCE_SECONDS
         or evidence.end > plan.source_end + CONTEXT_TOLERANCE_SECONDS
@@ -698,6 +1086,7 @@ def _next_version(
         assert plan.source_start is not None and plan.source_end is not None
         source_start, source_end = plan.source_start, plan.source_end
         preview_path = f"editorial/previews/{version_id}.mp4"
+    context_paths = _context_proxy_relative_paths(parent.id, context)
     return RevisionVersion(
         id=version_id,
         parent_id=parent.id,
@@ -712,9 +1101,20 @@ def _next_version(
         usage=usage,
         artifacts=RevisionArtifacts(
             preview_path=preview_path,
-            context_proxy_path=f"editorial/proxies/{parent.id}-context.mp4",
+            context_proxy_path=context_paths[0],
+            context_proxy_paths=context_paths,
         ),
     )
+
+
+def _context_proxy_relative_paths(version_id: str, context: ContextSelection) -> list[str]:
+    windows = context_windows(context)
+    if len(windows) == 1:
+        return [f"editorial/proxies/{version_id}-context.mp4"]
+    return [
+        f"editorial/proxies/{version_id}-context-window-{window.index:04d}-of-{window.count:04d}.mp4"
+        for window in windows
+    ]
 
 
 def _words_in_range(words: list[TranscriptWord], start: float, end: float) -> list[TranscriptWord]:

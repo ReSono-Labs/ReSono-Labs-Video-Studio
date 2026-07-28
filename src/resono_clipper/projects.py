@@ -95,6 +95,14 @@ class ProjectStore:
                 and current.active_operation.heartbeat_at > project.active_operation.heartbeat_at
             ):
                 project.active_operation.heartbeat_at = current.active_operation.heartbeat_at
+            if (
+                current is not None
+                and current.active_operation is not None
+                and project.active_operation is not None
+                and current.active_operation.id == project.active_operation.id
+                and current.active_operation.cancel_requested
+            ):
+                project.active_operation.cancel_requested = True
             project.state_revision = max(
                 project.state_revision,
                 current.state_revision if current is not None else 0,
@@ -112,6 +120,25 @@ class ProjectStore:
             project.active_operation.heartbeat_at = self._clock()
             self.save(project)
             return True
+
+    def request_operation_cancel(self, project_id: str) -> ProjectState:
+        """Persist a cooperative stop request for the one active local operation."""
+
+        with self._lock:
+            project = self.load(project_id)
+            if project.active_operation is None:
+                raise ProjectStateError("There is no active local operation to cancel.")
+            if project.active_operation.retryable:
+                raise ProjectStateError(
+                    "The local operation is not running. Use retry to continue from saved work."
+                )
+            project.active_operation.cancel_requested = True
+            project.active_operation.milestone = (
+                "Cancellation requested — finishing the current bounded work unit."
+            )
+            project.active_operation.heartbeat_at = self._clock()
+            self.save(project)
+            return project
 
     def list_projects(self) -> list[ProjectState]:
         """Return valid local projects newest first for the small resume picker."""

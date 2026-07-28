@@ -1,5 +1,369 @@
 # Progress
 
+## 2026-07-28 — Duration-agnostic Gemini correction planning candidate
+
+Status: Owner approved `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2`; Phase A governing-document propagation is in progress. Runtime implementation remains gated by the build-entry record.
+
+Owner direction:
+
+- Fully review every project rule that binds output or processing to a limited timeframe.
+- Keep Gemini as the narration voice rather than switching to another TTS provider/model for timestamp support.
+- Use the drift-protection Phase 00 grounding, Phase 01 planning, and Phase 03 build prompts to structure the correction.
+- Preserve the existing Git/GitHub recovery point so a failed candidate can be rejected without losing the known-good application.
+
+Planning actions completed:
+
+- [x] Reread `AGENTS.md`, `SCOPE.md`, `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `EDITORIAL_PHASE_TWO.md`, `ACCEPTANCE.md`, and this complete progress record in the mandatory order.
+- [x] Read the three owner-selected drift-protection prompts.
+- [x] Verified the clean public baseline at commit `b627770` and created the isolated `duration-agnostic-gemini-plan` branch; `main` was not changed.
+- [x] Audited active source, schemas, prompts, tests, public documents, runtime failure evidence, provider limits, and operational timeouts.
+- [x] Revalidated the current official Gemini TTS and Interactions documentation. Gemini TTS returns audio without documented generated-word timestamps; transcription timestamp configuration applies to speech recognition. Google warns that output quality may drift beyond a few minutes and recommends smaller transcript chunks.
+- [x] Created initial `v0.1` grounding, implementation-plan, and build-contract candidates.
+- [x] At the owner's direction, embedded the complete Phase 03 build prompt verbatim in every planning document, kept the original drift-protection file as the named authoritative source, and froze `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2`.
+- [x] The owner then stated “once you do that you can start,” approving `GB-DA-001-v0.2`, `OC-01` through `OC-05`, the corresponding plan, and Phase A governing-document propagation. This approval does not bypass the documented phase/build gates.
+
+Material verified findings:
+
+- Selection, manual review, and editorial revision actively enforce 20–60 seconds.
+- Narration actively requires exactly four 9–11-second/17–19-word beats plus opening, closing, and 1.25-second gap gates.
+- Script, audio, word-count, frame-manifest, TTS-request, usage-history, and saved-draft schema limits prevent longer treatments even if the 20–60 validators are removed.
+- The 120-second editorial context and eight-frame manifest must become bounded request windows that collectively cover the complete output.
+- Full-transcript selection prompts and full-candidate 4-fps framing analysis are additional duration-correlated scaling risks; they require bounded ordered evidence/work units rather than one opaque long operation.
+- Fixed 900-second whole-operation FFmpeg/transcription/render limits can become hidden long-output failures and require work-unit scaling; short per-unit timeouts, retry limits, and polling backoff remain necessary safety controls.
+- The reported 1.4-second failure is a computed interval from the previous PCM buffer end to the next scheduled segment start, not a delay between displayed text and audible speech.
+- Narration time canonicalization currently guesses absolute versus relative time from numeric range and can shift valid source timestamps.
+- The failed correction artifact does not retain the actual measured audio durations needed to reconstruct the exact gate decision.
+- When generated-audio word alignment is unavailable, the current caption fallback estimates word timing by evenly dividing a segment by script position; the new contract prohibits presenting that estimate as exact word synchronization.
+
+No runtime code, dependency, source video, project JSON, generated media, API key, provider resource, server, or public branch was changed by this planning pass.
+
+Next gate:
+
+- [x] Add the accepted baseline as the first mandatory read.
+- [ ] Propagate its decisions to `SCOPE.md` and every dependent governing/public document.
+- Complete the required context recheck and build-entry record.
+- Runtime implementation remains blocked until that documentation gate and the build-entry record pass.
+
+Result: The correction is now structured as a reversible, Gemini-voice-preserving, duration-agnostic candidate rather than a narrow timeout or 40-second patch.
+
+### Phase DA-A Completion and DA-B Build Entry — 2026-07-28
+
+Status: DA-A complete; DA-B timebase/persistence contract work authorized.
+
+Completed propagation:
+
+- [x] Made approved `GROUNDING-BASELINE.md` the first mandatory project read.
+- [x] Updated `SCOPE.md` first, then `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `EDITORIAL_PHASE_TWO.md`, `ACCEPTANCE.md`, README/operator guidance, the historical cleanup-plan status, and this progress record.
+- [x] Preserved old fixed-duration statements only where they truthfully describe historical evidence or the currently committed runtime. Every such public statement says the duration-agnostic correction is not delivered yet.
+- [x] Kept provider window, request, retry, and timeout limits as bounded internal safety controls while prohibiting them from capping final output.
+- [x] Kept Gemini as the only synthetic voice and described Faster Whisper solely as optional post-generation alignment.
+- [x] Verified the complete Phase 03 prompt is embedded verbatim in `GROUNDING-BASELINE.md`, `DURATION-AGNOSTIC-IMPLEMENTATION-PLAN.md`, and `DURATION-AGNOSTIC-BUILD-CONTRACT.md`.
+
+Checks and evidence:
+
+- `rg` across governing/public Markdown found old 20–60/four-beat/1.25/eight/120/900 language only in explicitly labeled historical/current-runtime facts, negative tests, or bounded per-window/per-unit safeguards.
+- `git diff --check` passed.
+- Branch, local `main`, and `origin/main` all resolve to rollback commit `b627770bdc79a62f73c2884be4cbacae7b122db4`.
+- The working tree contains only the approved documentation changes and three new planning documents; no runtime source, tests, dependency files, media, local project data, secret, server, or provider resource changed during DA-A.
+- Official Gemini documentation was revalidated on 2026-07-28: TTS is text-in/audio-out, has a 32k context window, warns that outputs longer than a few minutes may drift, and recommends smaller chunks. Interactions word timestamps are documented for speech-recognition transcription, not generated TTS audio.
+
+### DA-A Context Recheck
+
+- [x] Rechecked `GB-DA-001-v0.2`, the original owner instructions, and approved `OC-01` through `OC-05`.
+- [x] Reread the mandatory project documents and the active/prior `BUILD_PLAN.md` phases.
+- [x] Reread the editorial/audio/caption contract and all earlier completion/context evidence.
+- [x] Compared every propagated change with the approved goal, non-goals, source/privacy boundaries, and rollback requirement.
+- [x] Confirmed no new provider, dependency, process, page, route family, database, queue, publishing path, voice model, or unrelated deferred work was authorized.
+
+DA-B exact success scenario: provider narration timings are explicitly candidate-relative; a source interval `2–52` with a segment `1–12` maps locally to source `3–14`; mixed or missing timebases fail; existing absolute-time records remain readable without mutation; and a failed timing gate persists exact sanitized PCM/audible/scheduled measurements.
+
+DA-B permitted components: `models.py`, `narration.py`, existing serialization readers, and focused tests only. Selection duration behavior, Gemini voice/model, rendering, UI, dependencies, and existing artifacts must not change in this slice.
+
+DA-B acceptance evidence: focused timebase/model/legacy-read/failure-record tests, full regression suite, compile check, dependency diff, source/prior-artifact preservation check, and a complete diff review against `DABC-001-v0.2`.
+
+### Phase DA-B Completion Record — 2026-07-28
+
+Status: Complete; Phase DA-C duration-gate removal is the next exact subtask.
+
+Implemented:
+
+- [x] Added versioned narration-plan and frame-manifest schema fields with backward defaults. Existing records missing those fields load as legacy schema 1 and are not rewritten merely by reading.
+- [x] Added one strict provider plan timebase. New Gemini narration/director and correction wire schemas require `schema_version: 2` and `timebase: candidate_relative`.
+- [x] Removed numeric-range guessing from `_canonicalize_timed_evidence`. Candidate-relative values convert locally by adding the immutable revision source start; legacy source-absolute records pass through unchanged.
+- [x] Added exact PCM duration, nonzero audible bounds, candidate-relative scheduled bounds, and truthful alignment status to new measured narration records.
+- [x] Versioned narration correction records to schema 2 and persisted sanitized timing measurements before a pacing correction.
+- [x] Kept local alignment explicitly `available_unvalidated` or `unavailable`; this phase does not pretend it has exact generated-text alignment and does not change Gemini PCM.
+- [x] Versioned newly created frame manifests without changing their current extraction/section behavior; scalable manifest windows remain DA-D.
+
+Files changed:
+
+- `src/resono_clipper/models.py` — backward-readable version/timebase and measured-timing fields.
+- `src/resono_clipper/narration.py` — strict provider timebase, deterministic conversion, measurement, alignment-state, and correction-evidence persistence.
+- `src/resono_clipper/frame_manifest.py` — new manifests declare schema version 2; legacy manifests remain readable.
+- `tests/test_narration.py` — nonzero offset, provider timebase rejection, legacy read, measurement, and failure-record coverage.
+
+Evidence:
+
+- `./.venv/bin/pytest -q tests/test_narration.py tests/test_quality.py` — 19 passed.
+- `./.venv/bin/python -m compileall -q src tests` — passed.
+- `node --check src/resono_clipper/static/app.js` — passed.
+- `./.venv/bin/pytest -vv -x` — 98 passed, with only the existing FastAPI/Starlette TestClient deprecation warning.
+- An earlier chained quiet test invocation stalled without test output inside the sandbox and was interrupted. Re-running the identical complete suite verbosely finished in 5.46 seconds with all 98 tests passing; no repeatable test hang exists.
+- `git diff --check` passed; `requirements.txt` and dependency declarations have no diff.
+- Repository status contains no `work/`, `outputs/`, media, project-state, secret, or prior-artifact change.
+
+Decisions:
+
+- Keep `source_absolute` only as an explicit legacy/read-normalized state. It is never accepted from a new provider response.
+- Record alignment availability without calling it validated. Exact word choreography remains gated until DA-E adds generated-text/alignment validation.
+- Defer explicit intentional-silence records to DA-E because adding a fake silence value to the fixed-beat schema would misrepresent current behavior.
+
+### DA-B Context Recheck
+
+- [x] Reread the approved baseline, scope, DA-A/DA-B plan, technical/editorial/acceptance contracts, and prior completion evidence.
+- [x] Compared the runtime diff with `DABC-001-v0.2`; the change is limited to timebase/persistence contracts and focused tests.
+- [x] Confirmed selection/revision duration rules, fixed beat structure, Gemini voice/model, renderer behavior, UI, routes, and dependencies did not change in DA-B.
+- [x] Confirmed backward reading is additive and no source or historical artifact is rewritten.
+- [x] Confirmed no new provider, dependency, service, process, screen, storage system, or unrelated feature was added.
+
+Result: The 1.4-second-gap class of failure can now retain the measurements needed to explain it, and nonzero source offsets no longer depend on an ambiguous numeric heuristic. DA-C may now remove only the universal final-output duration gates.
+
+### Phase DA-C Completion Record — 2026-07-28
+
+Status: Complete; Phase DA-D scalable visual/editorial evidence is the next exact subtask.
+
+Implemented:
+
+- [x] Removed the 20–60-second constants and prompt/error rules from Gemini selection, deterministic candidate correction, local boundary review, and editorial revision validation.
+- [x] Retained finite, positive, ordered, contiguous, source-contained validation; speech candidates still snap to real words, visual-only candidates retain validated Gemini timestamps, and overlap deduplication remains.
+- [x] Changed the selection prompt to make duration an evidence/outcome decision and explicitly allow the complete source.
+- [x] Added deterministic verbatim transcript evidence compaction: long transcripts use evenly distributed ordered windows spanning the full source rather than one arbitrarily large prompt or an invented summary.
+- [x] Removed the fixed 10,000-character locally assembled candidate-transcript cap so a valid long spoken candidate does not fail after selection.
+- [x] Kept the candidate reason as the source-specific duration/completeness rationale; no new speculative score or field was added.
+- [x] Updated public operator language to report the partial correction honestly. Fixed narration/context/render scaling remains explicitly pending.
+
+Files changed:
+
+- `src/resono_clipper/select.py` and `tests/test_selection.py`
+- `src/resono_clipper/review.py` and `tests/test_preview.py`
+- `src/resono_clipper/revise.py` and `tests/test_revise.py`
+- `src/resono_clipper/models.py` — removed only the locally assembled candidate-transcript character ceiling.
+- README/operator documentation and governing progress/plan records.
+
+Evidence:
+
+- Focused selection/review/revision run: 45 passed.
+- Full `./.venv/bin/pytest -vv -x`: 111 passed in 5.54 seconds; only the existing TestClient deprecation warning remains.
+- Python compile, JavaScript syntax, and `git diff --check` passed.
+- Deterministic visual-source candidates pass at 5, 19, 65, 130, and 1,800 seconds.
+- Manual review adjustments pass at 5, 19, and 65 seconds.
+- Direct editorial validation passes at 5, 65, and 130 seconds.
+- A 1,300-word spoken fixture proves timestamped prompt evidence spans opening through closing within the fixed evidence-line budget and the full locally assembled candidate transcript may exceed the former 10,000-character cap.
+- Non-finite candidate timing is rejected rather than clamped into a valid-looking range.
+- `rg` finds no active `MIN_CLIP`, `MAX_CLIP`, or 20–60 rule in runtime source/tests/UI.
+
+### DA-C Context Recheck
+
+- [x] Rechecked the approved baseline, scope, DA-A through DA-C plan, technical/editorial/acceptance contracts, and earlier completion evidence.
+- [x] Confirmed this phase changed only output eligibility/prompt evidence and retained source/evidence/contiguity/word-snap/overlap safety.
+- [x] Confirmed Gemini selection remains mandatory and no fixed local candidate fallback was added.
+- [x] Confirmed narration structure, TTS, manifest extraction, context proxying, rendering, routes, UI screens, dependencies, source files, and prior artifacts were not changed.
+- [x] Confirmed no provider, service, framework, queue, database, publisher, or unrelated feature was added.
+
+Result: Selection, manual boundary review, and editorial revision no longer impose a universal output duration. The remaining blockers are complete bounded visual/context coverage, semantic narration, and duration-scaled local processing.
+
+### Phase DA-D Completion and Review Record — 2026-07-28
+
+Status: Complete after internal self-review; Phase DA-E semantic narration is the next exact subtask.
+
+Implemented:
+
+- [x] Removed the global eight-section manifest ceiling. New schema-v2 manifests retain meaningful local visual changes and insert as many coverage sections as the complete interval requires.
+- [x] Allowed a truthful one-section manifest for a short positive interval while preserving ordered stable IDs, exact source/candidate time mapping, source hash, contiguous coverage, and safe local frame paths.
+- [x] Added deterministic manifest windows of at most eight images with a one-section overlap. Validation reconstructs the exact expected sequence and rejects missing, duplicate, reordered, foreign-hash, or altered windows.
+- [x] Changed long Gemini narration planning into independent bounded visual-window analyses followed by a text-only plan request built from locally validated results; no prior Gemini interaction is durable evidence.
+- [x] Changed post-render image critique to the same bounded complete manifest traversal and deterministic local aggregation.
+- [x] Replaced the whole-context 120-second editorial rejection with deterministic overlapping video windows no longer than 120 seconds.
+- [x] Corrected the first review implementation so each editorial video window is one independent provider request; multiple bounded files are never combined into one effectively unbounded video request.
+- [x] Added per-window source hash/version/window identity and evidence-range validation, per-file remote cleanup, aggregated usage, durable proxy-path lists, and exact API/browser disclosure.
+- [x] Bounded narration and editorial transcript prompt evidence with deterministic verbatim samples spanning opening through closing rather than repeating an unbounded transcript.
+- [x] Updated the existing page’s disclosure text only; no page, screen, service, provider, framework, dependency, database, queue, or publishing behavior was added.
+
+Review-gate findings:
+
+- High: multi-proxy single editorial request — corrected to independent window requests.
+- High: unbounded/repeated long transcript prompt — corrected to bounded full-timeline evidence.
+- High: quality critic still sent all manifest images — corrected to bounded windows.
+- Medium: one-section manifest was structurally impossible — corrected.
+- Medium: aggregation prompt growth near provider context capacity — compacted and bounded.
+- Medium: browser disclosure still claimed one small context — corrected to exact ordered ranges.
+
+Evidence:
+
+- Full deterministic suite: `./.venv/bin/pytest -vv -x` — 126 passed in 5.76 seconds; only the existing TestClient deprecation warning remains.
+- `./.venv/bin/python -m compileall -q src tests` passed.
+- `node --check src/resono_clipper/static/app.js` passed.
+- `git diff --check` passed.
+- Requirements, environment example, and launcher diffs are empty.
+- 136-second/17-section fixture: three bounded 8/8/3 image requests covering the full interval.
+- 250-second editorial fixture: 10–130, 125–245, and 240–260 windows, all at or below 120 seconds.
+- Long service fixture: 10–150 context is routed through independent 10–130 and 125–150 provider requests and persists both local proxy paths.
+- Restart reconstruction produces byte-equivalent validated window identities from the saved manifest JSON.
+- Missing/duplicate/reordered/hash-mismatch and foreign/out-of-range provider evidence fail.
+- Internal self-review contract and trace are recorded as `DA-D-RG-001` in `DURATION-AGNOSTIC-BUILD-CONTRACT.md`.
+- The `understand-diff` review produced `.understand-anything/diff-overlay.json` for optional local dashboard inspection; it does not affect runtime or the Git candidate.
+
+### DA-D Context Recheck
+
+- [x] Rechecked the approved grounding, scope, DA-A through DA-D plan, technical/editorial/acceptance contracts, earlier phase evidence, and the owner’s Phase 02 anti-drift review prompt.
+- [x] Confirmed eight images and 120 seconds remain only per-request safety limits and cannot reject a complete output.
+- [x] Confirmed every aggregation is reconstructed from local source hashes, timecodes, manifests, notes, and provider results validated against those local identities.
+- [x] Confirmed sources and prior rendered outputs are preserved and remote Gemini files are cleanup-only temporary state.
+- [x] Confirmed fixed narration beats, TTS request budgets, audio-duration fields, gap gates, and render/operation scaling were not laundered as DA-D completion; they remain explicit DA-E/DA-F work.
+- [x] Confirmed no new dependency or out-of-scope product capability entered the candidate.
+
+Result: Complete visual/editorial evidence can now exceed eight sections and 120 seconds through bounded, validated, restart-reconstructible work units. Semantic narration is still fixed-duration and is not claimed complete.
+
+### Phase DA-E Completion and Review Record — 2026-07-28
+
+Status: Complete after deterministic review; Phase DA-F bounded local processing and timeout scaling is the next exact subtask.
+
+Implemented:
+
+- [x] Replaced the four fixed-beat provider contract with schema-version-3 semantic intervals. New provider plans declare candidate-relative time and contain a variable ordered sequence of `speech` and `intentional_silence`.
+- [x] Required exact zero-to-candidate-end coverage. Any overlap or uncovered interval fails regardless of its length; no opening, closing, total-word, total-character, or global silence-gap quota remains.
+- [x] Required every intentional-silence interval to contain no speech/caption/audio claim and to include a nonblank reason, visible action, and exact manifest-section evidence.
+- [x] Retained the historical `beats` JSON field and default `speech` kind so old fixed-plan records remain readable without rewriting them.
+- [x] Removed the eight-segment and eight-TTS-usage persistence ceilings plus the 120-second draft-audio ceiling. Each speech segment remains a bounded maximum-30-second Gemini TTS work unit.
+- [x] Changed request accounting from a fixed eight-call draft ceiling to one disclosed request per speech work unit per plan attempt. The existing two-turn plan-repair cap remains.
+- [x] Cached exact returned Gemini PCM by text, voice, and delivery; intentional silence makes no TTS request. Empty/all-silent PCM, segment overrun, or explicit budget exhaustion fails before rendering.
+- [x] Removed local FFmpeg `atempo` mutation of Gemini voice PCM after review. Scheduling now measures and preserves the exact decoded Gemini samples or rejects an overrun; the source is never stretched.
+- [x] Composed one exact candidate-length PCM buffer locally. Speech occupies validated offsets, explicit silence remains zero-filled, and every speech/silence schedule is persisted.
+- [x] Changed Faster Whisper use to optional validation only: exact token order is checked independently inside every speech interval, any observed word inside intentional silence fails validation, and only `available_validated` permits word choreography.
+- [x] Replaced the old evenly divided word-timestamp fallback with one phrase event spanning the measured speech interval. Unvalidated `word_sequence` can no longer fabricate per-word timing.
+- [x] Updated the existing disclosure and timing details to describe complete bounded visual windows, work-scaled speech requests, exact reuse, and explicit silence. No page or route family was added.
+
+Deterministic evidence:
+
+- Short, approximately 65-second, and 130-second fixtures use 1, 3, and 6 speech segments respectively and compose buffers of exactly the candidate duration.
+- A speech/silence/speech fixture makes exactly two TTS calls, persists the four-second silence schedule, and leaves those samples zero-filled in the candidate-length WAV.
+- Any positive gap or overlap fails; an intentional silence without visible justification fails.
+- Empty PCM, all-silent PCM, TTS segment overflow, explicit work-budget exhaustion, script/segment mismatch, and unknown/missing provider timebase fail.
+- Unchanged speech PCM is reused across a correction attempt; legacy source-absolute/fixed-beat payloads still load unchanged.
+- Exact generated-word order passes as `available_validated`; one mismatched word becomes `unavailable`, and missing validation renders one measured phrase rather than invented word events.
+- Focused narration/model/API suite: 33 passed.
+- Full deterministic suite: 132 passed in 10.27 seconds with only the existing FastAPI/Starlette TestClient deprecation warning.
+- Python compilation, JavaScript syntax, and `git diff --check` passed.
+- Requirements, environment example, launcher, provider set, process count, page count, and persistence technology are unchanged.
+
+Review findings and dispositions:
+
+- `DA-E-RG-F01` — **High, corrected.** The old schema imposed four beats, 9–11 seconds, 17–19 words, eight TTS calls, and 120 seconds of persisted audio. These final-output limits were removed; only bounded per-speech work remains.
+- `DA-E-RG-F02` — **High, corrected.** The old renderer invented word timing when ASR alignment was missing. The fallback is now a single measured phrase; exact word mode requires per-segment token validation.
+- `DA-E-RG-F03` — **Medium, corrected.** The first semantic implementation still ran Gemini PCM through local `atempo` before measurement. Review removed that mutation so voice samples are exact and reusable.
+- `DA-E-RG-F04` — **Medium, corrected.** Whole-script token equality alone could have accepted words assigned to the wrong speech interval. Validation now checks each interval independently and rejects words observed inside intentional silence.
+- `DA-E-RG-F05` — **Medium, corrected.** The disclosure still described a fixed total TTS budget. It now states the exact per-speech-segment allowance and reuse behavior.
+
+### DA-E Context Recheck
+
+- [x] Rechecked `GB-DA-001-v0.2`, `SCOPE.md`, DA-A through DA-E, the complete editorial/audio/caption contracts, all earlier completion evidence, and the Phase 02 anti-drift review requirements.
+- [x] Confirmed Gemini remains the only synthetic voice; Faster Whisper performs local validation and never generates or alters voice audio.
+- [x] Confirmed timebase conversion, source hash, complete manifest mapping, evidence containment, strict JSON, local FFmpeg execution, source preservation, versioned artifacts, one-operation lock, and human approval remain intact.
+- [x] Confirmed per-speech 30-second work units, two plan corrections, and the 30-minute source maximum are safety bounds, not final-output duration gates.
+- [x] Confirmed framing/render/transcription/proxy whole-operation timeouts were not misrepresented as fixed in DA-E; their DA-F work remains open.
+- [x] Confirmed no provider, model, dependency, service, process, screen, database, queue, publishing path, generated music, voice clone, or unrelated feature was added.
+
+Result: New narration plans no longer encode an approximately 40-second format. Gemini speech is generated in bounded semantic chunks, explicit silence is first-class, exact PCM is preserved and measured, and complete local composition scales with the validated candidate duration. The live run remains intentionally deferred until DA-F/DA-G deterministic gates pass.
+
+## 2026-07-28 — Duration-Agnostic Phase DA-F: bounded local work and scaled safety limits
+
+Status: Complete after deterministic implementation and internal review; Phase DA-G integration/compatibility is the next exact subtask.
+
+Exact scope:
+
+- Convert candidate-length scene/face work into observable bounded units without changing the two permitted framing outcomes.
+- Remove fixed whole-operation media deadlines that could reject healthy long work while retaining hard safety ceilings for stalled units.
+- Make current work, heartbeat, cancellation, retry, atomic publication, and source/output integrity explicit.
+
+Implementation and evidence:
+
+- [x] Scene/face analysis now partitions each candidate into consecutive windows of at most 30 seconds. Each completed window persists its exact range, completed/total counts, current candidate, and heartbeat through the existing `active_operation`.
+- [x] The existing `tracked_crop` eligibility and mandatory `fit_blur` fallback are unchanged. Any unreliable scene/window still selects the safe fallback for the complete candidate.
+- [x] Preview and full-resolution FFmpeg limits now scale from the candidate duration at 8× and 12× respectively, with a 120-second minimum and six-hour hard ceiling.
+- [x] Local audio extraction scales at 2× source duration; selection/editorial proxy creation scales at 4×. Gemini remote-file processing scales at 2× source duration from a 300-second minimum to a one-hour ceiling.
+- [x] ffprobe remains a separate short validation unit and now verifies exact expected media duration within 0.10 seconds before the temporary file is atomically published.
+- [x] The single operation lock remains unchanged. A durable `cancel_requested` flag stops between framing, analysis, candidate, or narration speech units; the current unit finishes safely and retry continues from saved work.
+- [x] A retry reuses already validated candidate preview artifacts and does not rerender or overwrite them.
+- [x] The browser exposes one contextual `Stop after this step` action on the existing page; it does not create a screen, worker, queue, or parallel job.
+- [x] Source hash verification before/after approved export and non-overwriting versioned outputs remain active.
+- [x] Deterministic coverage includes 130-second five-window framing, cancellation before the next window, a healthy render with a timeout above the former 900 seconds, a simulated stalled unit with temporary cleanup, incorrect-duration rejection before publication, resume from a validated preview, durable legacy-safe operation fields, cancel API behavior, and source/prior-output integrity.
+
+Review findings and dispositions:
+
+- `DA-F-RG-F01` — **High, corrected.** Preview, export, transcription extraction, and proxy creation used one fixed 900-second deadline regardless of media length. Each now uses a documented duration/work-scaled ceiling.
+- `DA-F-RG-F02` — **High, corrected.** Candidate face analysis was one opaque 4-fps pass. It now reports and persists consecutive 30-second window progress and observes cancellation between windows.
+- `DA-F-RG-F03` — **High, corrected.** A nonempty FFmpeg output with correct codecs/dimensions could be published without verifying that it covered the requested interval. Expected duration is now checked before atomic replacement.
+- `DA-F-RG-F04` — **Medium, corrected.** Restart could resume only at the stage boundary and unnecessarily repeat already published candidate previews. Validated candidate artifacts now form the safe retry boundary.
+- `DA-F-RG-F05` — **Medium, corrected.** There was no user-visible cooperative stop for the long local operation. Cancellation is now a durable request, preserves completed work, and becomes retryable after the current bounded unit.
+- `DA-F-RG-F06` — **Low, corrected.** The cancellation API initially accepted an already stopped retryable operation. It now rejects that stale request and directs the user to retry.
+
+Validation:
+
+- Full deterministic suite: 141 passed in 5.85 seconds with only the existing FastAPI/Starlette TestClient deprecation warning.
+- Python compilation, JavaScript syntax, and diff whitespace checks passed.
+- Dependency, environment example, launcher, provider, process, page, database, queue, and publishing-path diffs remain empty.
+- The duration audit found no active universal output cap. Remaining numeric limits are the owner-approved 1,800-second source maximum or bounded per-request/per-window/per-segment safety controls whose complete ordered union covers the output.
+
+### DA-F Context Recheck
+
+- [x] Rechecked `GB-DA-001-v0.2`, `SCOPE.md`, DA-A through DA-F, the complete editorial/audio/caption contracts, all earlier DA completion evidence, and the Phase 02 anti-drift review requirements.
+- [x] Confirmed framing still has only `tracked_crop` and `fit_blur`; no layout engine, active-speaker switching, generated visual, or other feature was added.
+- [x] Confirmed work-scaled limits can terminate a genuinely stalled unit but cannot reject an output merely for being longer than 20, 40, 60, 120, or the former 900-second wall-clock deadline.
+- [x] Confirmed atomic JSON/media publication, source hashes, versioned prior artifacts, one-process/one-operation execution, retry, and human approval remain intact.
+- [x] Confirmed no provider, model, dependency, service, process, screen, database, external queue, publishing path, or unrelated feature was added.
+
+Result: DA-F passed. Long local work is observable, stoppable at safe unit boundaries, retryable from validated artifacts, and governed by work-scaled safety limits rather than a universal output timeframe.
+
+## 2026-07-28 — Duration-Agnostic Phase DA-G: integration, compatibility, and user-directed continuity gate
+
+Status: Complete after deterministic review. Phase DA-H owner-authorized real acceptance is the next exact subtask.
+
+Owner instruction recheck:
+
+- The owner required the saved approximately 65-second video to remain one continuous video and directed the implementation to reread the saved conversation and approved plans before continuing.
+- The saved structured brief says `Keep as a single continuous video (do not slice into 40-second clips)`, permits only optional light edge trimming, and guides a full-length approximately 60–65-second output.
+- `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2` independently require the real acceptance case to remain one continuous selected output.
+
+Integration findings and corrections:
+
+- `DA-G-RG-F01` — **Critical, corrected.** The original generic prompt asked for “excerpts” and did not make the saved one-video/no-slicing instruction controlling. An explicit saved continuity instruction now requires exactly one contiguous candidate; multiple returned clips fail locally.
+- `DA-G-RG-F02` — **Critical, corrected before freeze.** The first review correction overreached by requiring an exact `0..source_duration` candidate. The owner rejected that universal endpoint rule because selection must remain dependent on what each user wants and this plan permits justified edge trimming. The exact-endpoint rule and its tests were removed.
+- The corrected prompt tells Gemini to preserve the complete user-requested informative sequence, permits only genuinely necessary setup/stopping trim at the source edges with a visible reason, and prohibits a preset duration.
+- Local validation enforces the user-requested output count and contiguity, plus the existing finite source-contained boundaries. It does not invent semantic endpoints or impose a numeric definition of “light.”
+- Wrong-but-well-formed counterexamples prove that generic “continuous explanation” wording or “do not cut words at speech boundaries” does not activate the one-output policy.
+- The original failed project and its source, preview, interview, correction record, and ledger remain unchanged. The real acceptance will use a separate local acceptance project/candidate so the failed evidence is preserved.
+
+Deterministic integration evidence:
+
+- [x] 5-, 19-, 65-, 130-, and 1,800-second source-contained selection fixtures pass.
+- [x] A maximum 1,800-second/225-section manifest survives JSON reconstruction and is covered completely by ordered bounded windows of no more than eight sections.
+- [x] Candidate-relative timing maps a nonzero source offset exactly; missing/unknown timebases fail and legacy absolute records load unchanged.
+- [x] Variable speech counts, explicit silence, exact candidate-length PCM, alignment mismatch fallback, missing/reordered long windows, healthy long render, stalled render cleanup, cancel, retry, wrong-duration rejection, and source/output integrity cases pass.
+- [x] Full deterministic suite: 146 passed in 5.78 seconds with only the existing FastAPI/Starlette TestClient deprecation warning.
+- [x] Python compilation, JavaScript syntax, diff whitespace, dependency/config/launcher diff, credential/private-key scan, and machine-path scan pass.
+- [x] `main` and `origin/main` both remain at rollback commit `b627770bdc79a62f73c2884be4cbacae7b122db4`.
+- [x] `.env`, `work/`, `outputs/`, and `.venv/` remain ignored; no runtime media or private project state is in the tracked candidate.
+
+### DA-G Context Recheck
+
+- [x] Reread the approved grounding baseline, implementation plan, build contract, complete saved owner conversation/brief, Phase 02 anti-drift prompt, governing scope, active/earlier phases, editorial contract, and earlier duration-correction evidence.
+- [x] Confirmed internal provider/framing/TTS windows never become separate output clips; the renderer still consumes one complete contiguous candidate and produces one complete preview/output.
+- [x] Confirmed the saved one-continuous-output instruction now controls provider cardinality and has an independent local no-splitting gate, without forcing exact full-source endpoints.
+- [x] Confirmed no new provider, voice, dependency, service, process, screen, database, queue, publisher, music path, timeline editor, or unrelated capability was added.
+- [x] Confirmed the original failed run and all pre-correction artifacts remain untouched for comparison.
+
+Result: DA-G passed. The deterministic candidate follows each saved user goal: this project requests one continuous video with only justified edge trimming, while other projects may request multiple highlights or different boundaries. The only remaining product acceptance step is the already authorized real approximately 65-second Gemini director/TTS run followed by owner review.
+
 ## 2026-07-27 — Zero-length Whisper timestamp correction and public update
 
 Status: Complete locally — implementation, real-project validation, context recheck, and public-repository audit passed; user-authorized commit/push is the remaining delivery action.
@@ -409,10 +773,10 @@ This is the live record of implementation status. Update it during work; never r
 
 ## Overall Status
 
-- Current phase: User-approved Phase 5/8/10 UI correction — implementation of the shared ReSono theme, project home, and focused clip creative workspace. The existing Phase 10B1 model-directed narration/caption treatment remains preserved and is not being rewritten. Broader Phase 10B and 10C remain unstarted.
+- Current phase: User-approved duration-agnostic Gemini correction, Phase DA-A — governing-document propagation and build-entry preparation.
 - Current state: Focused Phase 1 review, explicit Phase 2 handoff, saved local requests, bounded Gemini editorial planning, local improved-preview rendering, a separately versioned Gemini creative-director/natural-voice path, screenshot-only planning/critique, deterministic caption choreography, and a locally tested self-correction/learning record are implemented. The prior `narration-1` final remains preserved; no later draft has been approved or exported.
-- Next authorized work: Implement and validate the user-approved project home and focused creative workspace without changing the existing AI/render pipeline. Then preserve and review the completed three-clip consistency batch, and separately implement/test the deferred bottom-anchored full-bleed screen-crop treatment. User review/approval or rejection of prior drafts remains available; the broader Phase 10B agent registry, Phase 10C automation, and Phase 11 social-package work remain separate planned work.
-- Active blocker: None. The default local server at `127.0.0.1:8765` now runs the tested build.
+- Next authorized work: finish Phase DA-A contradiction/diff checks, record the exact DA-B build-entry gate, then implement the duration-agnostic correction in Phases DA-B through DA-G. The real approximately 65-second Gemini/TTS acceptance in DA-H requires a separate explicit external-call authorization after deterministic checks pass.
+- Active blocker: None. Runtime edits remain procedurally gated until DA-A and the DA-B build-entry record pass.
 
 ## Project-Local Gemini Key Startup Correction — 2026-07-27
 
@@ -651,11 +1015,11 @@ Allowed status values: `Not started`, `In progress`, `Implementation complete �
 
 ## Active Subtask
 
-- Phase: Phase 10B2 — single visual-review safety correction
-- Subtask: Complete. The visual-review button now performs one critique only and cannot trigger a rewrite, TTS, local render, export, or retry.
-- Status: Complete — local code and tests validated; local server restart pending after the user-stopped process.
-- Scope requirement served: Make the optional AI screenshot review understandable and cost-safe for one non-editor without changing the rest of the UI/workflow.
-- Evidence: 74 automated tests passed; the focused test proves the service performs one critique/persist/finish sequence and holds no narration service.
+- Phase: DA-A — propagate the approved duration-agnostic contract.
+- Subtask: Update dependent governing/public documents, run the cross-document contradiction and diff review, then record the exact DA-B build-entry state.
+- Status: In progress — `GROUNDING-BASELINE.md` is now the first mandatory read; `SCOPE.md`, `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `EDITORIAL_PHASE_TWO.md`, `ACCEPTANCE.md`, README, and operator guides have been updated. Contradiction/diff checks remain.
+- Scope requirement served: Remove governing ambiguity before changing the coupled selection, timebase, visual-window, Gemini TTS, caption, render, and timeout behavior.
+- Evidence: owner-approved `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2`; documentation diff and scan results will be recorded at the DA-A exit gate.
 
 Only one subtask may be marked active at a time.
 

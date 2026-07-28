@@ -126,16 +126,48 @@ def test_local_boundary_correction_prefers_real_sentence_edges_and_computes_scor
     assert candidate.framing_mode is None
 
 
-def test_local_correction_enforces_duration_and_deduplicates_overlaps() -> None:
-    too_long = _candidate(start=0.0, end=71.0, score=5)
-    rejected = correct_candidates(_response(too_long), _transcript(), 80.0)
-    assert rejected.candidates == []
-    assert rejected.insufficient_reason is not None
+def test_local_correction_accepts_complete_long_candidate_and_deduplicates_overlaps() -> None:
+    long_candidate = _candidate(start=0.0, end=71.0, score=5)
+    accepted = correct_candidates(_response(long_candidate), _transcript(), 80.0)
+    assert len(accepted.candidates) == 1
+    assert accepted.candidates[0].start == 0.0
+    assert accepted.candidates[0].end == 71.0
 
     lower_scored_duplicate = _candidate(score=3)
     deduplicated = correct_candidates(_response(_candidate(score=5), lower_scored_duplicate), _transcript(), 80.0)
     assert len(deduplicated.candidates) == 1
     assert deduplicated.candidates[0].scores.overall == 5.0
+
+
+@pytest.mark.parametrize("duration", [5.0, 19.0, 65.0, 130.0, 1_800.0])
+def test_visual_candidate_duration_is_source_contained_not_globally_capped(duration: float) -> None:
+    transcript = TranscriptDocument(
+        model="visual-only",
+        language="und",
+        duration_seconds=duration,
+        segments=[],
+    )
+    result = correct_candidates(
+        _response(_candidate(start=0.0, end=duration)),
+        transcript,
+        duration,
+    )
+
+    assert len(result.candidates) == 1
+    assert result.candidates[0].start == 0.0
+    assert result.candidates[0].end == duration
+
+
+def test_nonfinite_visual_candidate_is_rejected_instead_of_clamped() -> None:
+    candidate = _candidate(start=0.0, end=float("inf"))
+    result = correct_candidates(
+        _response(candidate),
+        _visual_only_transcript(),
+        80.0,
+    )
+
+    assert result.candidates == []
+    assert result.insufficient_reason is not None
 
 
 def test_selection_prompt_contains_current_request_and_timestamped_words() -> None:
@@ -152,6 +184,106 @@ def test_selection_prompt_blank_request_is_destination_agnostic() -> None:
 
     assert "Find the strongest self-contained moments for a clear, useful short video." in prompt
     assert "social clips" not in prompt.lower()
+
+
+def test_saved_no_cut_plan_requires_one_user_directed_continuous_candidate() -> None:
+    strategy = """
+Constraints: Keep as a single continuous video (do not slice into 40-second clips); Light trimming at start and end only if necessary
+Duration guidance: Full length (~60–65 seconds) continuous video
+
+Saved planning conversation:
+user: I want one informative video.
+""".strip()
+    transcript = TranscriptDocument(
+        model="visual-only",
+        language="und",
+        duration_seconds=65.278345,
+        segments=[],
+    )
+    prompt = build_selection_prompt(
+        transcript,
+        "Use this on social media and my website.",
+        strategy,
+    )
+
+    assert "HARD USER CONSTRAINT" in prompt
+    assert "exactly one continuous candidate" in prompt
+    assert "Do not target a preset duration" in prompt
+    accepted = correct_candidates(
+        _response(_candidate(start=2.0, end=62.0)),
+        transcript,
+        65.278345,
+        single_continuous_output=True,
+    )
+    assert len(accepted.candidates) == 1
+    assert accepted.candidates[0].start == 2.0
+    assert accepted.candidates[0].end == 62.0
+
+    with pytest.raises(SelectionError, match="one continuous candidate"):
+        correct_candidates(
+            _response(
+                _candidate(start=0.0, end=30.0),
+                _candidate(start=35.0, end=65.278345),
+            ),
+            transcript,
+            65.278345,
+            single_continuous_output=True,
+        )
+
+
+def test_full_source_policy_does_not_mistake_an_unrelated_continuous_description() -> None:
+    prompt = build_selection_prompt(
+        _visual_only_transcript(),
+        "Find a continuous explanation if one is useful.",
+        "Tone: continuous and conversational",
+    )
+
+    assert "HARD USER CONSTRAINT" not in prompt
+
+
+def test_full_source_policy_does_not_expand_an_unrelated_no_cut_instruction() -> None:
+    prompt = build_selection_prompt(
+        _visual_only_transcript(),
+        "Do not cut words off at speech boundaries.",
+        "Constraints: Captions must not cut off words",
+    )
+
+    assert "HARD USER CONSTRAINT" not in prompt
+
+
+def test_long_transcript_prompt_uses_ordered_verbatim_full_timeline_sampling() -> None:
+    words = [
+        TranscriptWord(text=f" word{index}", start=float(index), end=float(index) + 0.5)
+        for index in range(1_300)
+    ]
+    transcript = TranscriptDocument(
+        model="small.en",
+        language="en",
+        duration_seconds=1_300,
+        segments=[
+            TranscriptSegment(
+                start=0,
+                end=1_299.5,
+                text="Long transcript fixture.",
+                words=words,
+            )
+        ],
+    )
+
+    prompt = build_selection_prompt(transcript, "Preserve the complete useful sequence.")
+
+    assert "deterministic set of ordered verbatim windows spanning the complete source" in prompt
+    assert "[0.00-0.50] word0" in prompt
+    assert "[1299.00-1299.50] word1299" in prompt
+    assert prompt.count("\n[") <= 1_200
+
+    result = correct_candidates(
+        _response(_candidate(start=0.0, end=1_299.5)),
+        transcript,
+        1_300,
+    )
+    assert len(result.candidates) == 1
+    assert len(result.candidates[0].transcript) > 10_000
 
 
 def test_selection_does_not_apply_a_six_candidate_quota() -> None:
@@ -205,7 +337,7 @@ def test_proxy_command_is_bounded_h264_aac_without_a_shell(tmp_path: Path) -> No
         Path(command[-1]).write_bytes(b"proxy")
         return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
 
-    create_analysis_proxy(source_path, proxy_path, runner=runner)
+    create_analysis_proxy(source_path, proxy_path, duration_seconds=61, runner=runner)
 
     assert proxy_path.read_bytes() == b"proxy"
     assert commands[0][0] == "ffmpeg"
@@ -335,6 +467,9 @@ def test_selection_service_persists_remote_analysis_and_local_candidates(setting
     captured: dict[str, object] = {}
 
     class FakeSelectionClient:
+        def scale_processing_timeout(self, duration_seconds: float) -> None:
+            captured["processing_duration"] = duration_seconds
+
         def analyze(self, proxy_path: Path, prompt: str) -> GeminiAnalysisResult:
             captured["proxy"] = proxy_path
             captured["prompt"] = prompt
@@ -366,6 +501,55 @@ def test_selection_service_persists_remote_analysis_and_local_candidates(setting
     assert not analysis_proxy_path(project_dir).exists()
     assert "not-stored-in-project" not in (project_dir / "project.json").read_text(encoding="utf-8")
     assert "User request" in captured["prompt"]
+    assert captured["processing_duration"] == 80.0
+
+
+def test_selection_service_refuses_to_split_an_explicit_single_continuous_plan(
+    settings,
+    monkeypatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "not-stored-in-project")
+    store = ProjectStore(settings)
+    project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    (project_dir / "source.mp4").write_bytes(b"source")
+    project = project_state(project_id)
+    project.source.duration_seconds = 80.0
+    project.request.strategy_summary = (
+        "Constraints: Keep as a single continuous video (do not slice it into clips)\n"
+        "Duration guidance: Full length continuous video"
+    )
+    project.completed_stages = [Stage.INTAKE, Stage.TRANSCRIPTION]
+    store.save(project)
+    write_json_atomic(transcript_path(project_dir), _transcript().model_dump(mode="json"))
+
+    class SplittingClient:
+        def analyze(self, _proxy_path: Path, prompt: str) -> GeminiAnalysisResult:
+            assert "HARD USER CONSTRAINT" in prompt
+            return GeminiAnalysisResult(
+                response=_response(
+                    _candidate(start=0.0, end=35.0),
+                    _candidate(start=40.0, end=80.0),
+                )
+            )
+
+    def proxy_runner(command, *_args, **_kwargs) -> subprocess.CompletedProcess[str]:
+        Path(command[-1]).write_bytes(b"proxy")
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    service = SelectionService(
+        store,
+        settings,
+        client_factory=lambda _api_key, _model: SplittingClient(),
+        runner=proxy_runner,
+    )
+
+    service.begin(project_id)
+    failed = service.run_started(project_id)
+
+    assert failed.status is ProjectStatus.FAILED
+    assert failed.candidates == []
+    assert failed.error is not None
+    assert "one continuous candidate" in failed.error
 
 
 def test_selection_service_keeps_deletion_warning_in_local_project_state(settings, monkeypatch) -> None:

@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from .config import Settings
 from .editorial import EditorialLedgerService
-from .frame_manifest import FrameManifestError, extract_video_frame
+from .frame_manifest import FrameManifestError, ManifestWindow, extract_video_frame, manifest_windows
 from .models import (
     CandidateRevisionHistory,
     EditorialProjectStatus,
@@ -22,7 +22,9 @@ from .models import (
     ProviderUsage,
     ProjectState,
     ProjectStatus,
+    QualityGrade,
     QualityReview,
+    QualityRubric,
     RevisionVersion,
     SourceFrameManifest,
     Stage,
@@ -71,31 +73,54 @@ class GeminiImageQualityCritic:
         if len(render_frame_paths) != len(manifest.sections):
             raise QualityError("The rendered screenshot set is incomplete. Nothing was changed.")
         try:
-            inputs: list[dict[str, str]] = [{"type": "text", "text": prompt}]
-            for path in render_frame_paths:
-                data = path.read_bytes()
-                if not data:
-                    raise QualityError("A rendered screenshot is unavailable. Nothing was changed.")
-                inputs.append({"type": "image", "data": base64.b64encode(data).decode("ascii"), "mime_type": "image/jpeg"})
+            windows = manifest_windows(manifest)
+            path_by_section = {
+                section.id: path
+                for section, path in zip(manifest.sections, render_frame_paths, strict=True)
+            }
             # Keep the root client alive for the entire request. Accessing its
             # sub-client inline can let the root be finalized and close httpx
             # before the interaction is sent.
             client = self._create_client()
-            interaction = client.interactions.create(
-                model=self._model_name,
-                input=inputs,
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": quality_review_response_schema(),
-                },
-                generation_config={"thinking_level": "high"},
+            reviews: list[QualityReview] = []
+            usages: list[ProviderUsage] = []
+            for window in windows:
+                inputs: list[dict[str, str]] = [
+                    {"type": "text", "text": prompt + "\n\n" + _quality_window_prompt(window)}
+                ]
+                for section in window.sections:
+                    data = path_by_section[section.id].read_bytes()
+                    if not data:
+                        raise QualityError("A rendered screenshot is unavailable. Nothing was changed.")
+                    inputs.append(
+                        {
+                            "type": "image",
+                            "data": base64.b64encode(data).decode("ascii"),
+                            "mime_type": "image/jpeg",
+                        }
+                    )
+                interaction = client.interactions.create(
+                    model=self._model_name,
+                    input=inputs,
+                    response_format={
+                        "type": "text",
+                        "mime_type": "application/json",
+                        "schema": quality_review_response_schema(),
+                    },
+                    generation_config={"thinking_level": "high"},
+                )
+                raw_text = getattr(interaction, "output_text", None)
+                if not isinstance(raw_text, str) or not raw_text.strip():
+                    raise QualityError("Gemini did not return a usable visual quality review. Nothing was changed.")
+                review = QualityReview.model_validate_json(raw_text)
+                _validate_window_review(window, review)
+                reviews.append(review)
+                if (usage := _provider_usage(interaction)) is not None:
+                    usages.append(usage)
+            return QualityResult(
+                review=_aggregate_window_reviews(reviews),
+                usage=_sum_quality_usage(usages),
             )
-            raw_text = getattr(interaction, "output_text", None)
-            if not isinstance(raw_text, str) or not raw_text.strip():
-                raise QualityError("Gemini did not return a usable visual quality review. Nothing was changed.")
-            review = QualityReview.model_validate_json(raw_text)
-            return QualityResult(review=review, usage=_provider_usage(interaction))
         except QualityError:
             raise
         except ValidationError as error:
@@ -353,21 +378,137 @@ def build_quality_prompt(
             "Version: " + version.id,
             "Rendered draft: " + draft.id,
             "Local audio facts: total preview duration " + f"{draft.audio_duration_seconds:.3f}s; " + json.dumps(local_timing, ensure_ascii=False),
-            "Ordered source sections and their planned visible action: "
-            + json.dumps(
+            _quality_manifest_prompt_line(manifest, version),
+        ]
+    )
+
+
+def _quality_manifest_prompt_line(manifest: SourceFrameManifest, version: RevisionVersion) -> str:
+    if len(manifest.sections) <= 8:
+        payload: object = [
+            {
+                "section_id": section.id,
+                "candidate_start": section.candidate_start,
+                "candidate_end": section.candidate_end,
+                "sample_candidate_time": round(section.sample_source_time - version.source_start, 3),
+                "visible_action": section.visible_action or "not yet labeled",
+            }
+            for section in manifest.sections
+        ]
+        return "Ordered source sections and their planned visible action: " + json.dumps(payload, ensure_ascii=False)
+    return "Complete manifest identity; exact bounded window sections follow each request: " + json.dumps(
+        {
+            "schema_version": manifest.schema_version,
+            "version_id": manifest.version_id,
+            "source_sha256": manifest.source_sha256,
+            "source_start": manifest.source_start,
+            "source_end": manifest.source_end,
+            "section_count": len(manifest.sections),
+            "window_count": len(manifest_windows(manifest)),
+        },
+        ensure_ascii=False,
+    )
+
+
+def _quality_window_prompt(window: ManifestWindow) -> str:
+    return "\n".join(
+        [
+            f"Review bounded window {window.id} ({window.index} of {window.count}).",
+            "The images below match these exact ordered sections. Adjacent requests deliberately repeat one overlap section.",
+            "Cite only section IDs and candidate-relative times inside this window:",
+            json.dumps(
                 [
                     {
                         "section_id": section.id,
                         "candidate_start": section.candidate_start,
                         "candidate_end": section.candidate_end,
-                        "sample_candidate_time": round(section.sample_source_time - version.source_start, 3),
                         "visible_action": section.visible_action or "not yet labeled",
                     }
-                    for section in manifest.sections
+                    for section in window.sections
                 ],
                 ensure_ascii=False,
             ),
         ]
+    )
+
+
+def _validate_window_review(window: ManifestWindow, review: QualityReview) -> None:
+    valid_ids = set(window.section_ids)
+    candidate_start = window.sections[0].candidate_start
+    candidate_end = window.sections[-1].candidate_end
+    for finding in review.findings:
+        if (
+            any(section_id not in valid_ids for section_id in finding.section_ids)
+            or finding.candidate_start < candidate_start - 0.01
+            or finding.candidate_end > candidate_end + 0.01
+        ):
+            raise QualityError("Gemini cited quality evidence outside its bounded visual window. Nothing was changed.")
+
+
+def _aggregate_window_reviews(reviews: list[QualityReview]) -> QualityReview:
+    if not reviews:
+        raise QualityError("The rendered screenshot review is incomplete. Nothing was changed.")
+    if len(reviews) == 1:
+        return reviews[0]
+    grade_order = {
+        QualityGrade.A: 0,
+        QualityGrade.B: 1,
+        QualityGrade.C: 2,
+        QualityGrade.D: 3,
+        QualityGrade.F: 4,
+    }
+    grade = max((review.grade for review in reviews), key=grade_order.__getitem__)
+    rubric = QualityRubric(
+        **{
+            field: min(getattr(review.rubric, field) for review in reviews)
+            for field in QualityRubric.model_fields
+        }
+    )
+    findings = []
+    seen_findings: set[str] = set()
+    for review in reviews:
+        for finding in review.findings:
+            identity = finding.model_dump_json()
+            if identity not in seen_findings:
+                seen_findings.add(identity)
+                findings.append(finding)
+    summary = _bounded_join(
+        [f"Window {index}: {review.summary}" for index, review in enumerate(reviews, start=1)],
+        1_000,
+    )
+    instruction = _bounded_join(
+        list(dict.fromkeys(review.reusable_prompt_instruction for review in reviews)),
+        800,
+    )
+    return QualityReview(
+        grade=grade,
+        ready_for_human_approval=all(review.ready_for_human_approval for review in reviews),
+        rubric=rubric,
+        summary=summary,
+        findings=findings,
+        reusable_prompt_instruction=instruction,
+    )
+
+
+def _bounded_join(values: list[str], maximum: int) -> str:
+    joined = " ".join(value.strip() for value in values if value.strip())
+    if len(joined) <= maximum:
+        return joined
+    return joined[: maximum - 1].rstrip() + "…"
+
+
+def _sum_quality_usage(usages: list[ProviderUsage]) -> ProviderUsage | None:
+    if not usages:
+        return None
+
+    def summed(field: str) -> int | None:
+        values = [getattr(usage, field) for usage in usages]
+        return sum(value for value in values if value is not None) if any(value is not None for value in values) else None
+
+    return ProviderUsage(
+        input_tokens=summed("input_tokens"),
+        output_tokens=summed("output_tokens"),
+        total_tokens=summed("total_tokens"),
     )
 
 

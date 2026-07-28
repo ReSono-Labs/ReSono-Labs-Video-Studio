@@ -231,7 +231,10 @@ class ClipCandidate(BaseModel):
     end: float = Field(gt=0)
     title: str = Field(min_length=1, max_length=160)
     reason: str = Field(min_length=1, max_length=1_000)
-    transcript: str = Field(default="", max_length=10_000)
+    # This is locally assembled from validated source words. A fixed character
+    # ceiling would turn long but valid source-contained candidates into an
+    # unrelated output-duration failure.
+    transcript: str = ""
     scores: ScoreDimensions
     framing_mode: FramingMode | None = None
     decision: CandidateDecision = CandidateDecision.PENDING
@@ -784,6 +787,29 @@ class CaptionMode(str, Enum):
     HOLD_TO_BEAT_END = "hold_to_beat_end"
 
 
+class NarrationTimebase(str, Enum):
+    """Explicit coordinate system for narration plan timestamps."""
+
+    CANDIDATE_RELATIVE = "candidate_relative"
+    SOURCE_ABSOLUTE = "source_absolute"
+
+
+class NarrationAlignmentStatus(str, Enum):
+    """Truthful local state of generated-audio word alignment."""
+
+    NOT_ATTEMPTED = "not_attempted"
+    AVAILABLE_UNVALIDATED = "available_unvalidated"
+    AVAILABLE_VALIDATED = "available_validated"
+    UNAVAILABLE = "unavailable"
+
+
+class NarrationSegmentKind(str, Enum):
+    """Whether one complete-timeline interval contains speech or deliberate quiet."""
+
+    SPEECH = "speech"
+    INTENTIONAL_SILENCE = "intentional_silence"
+
+
 class FrameSectionReason(str, Enum):
     """Why local code selected one real source screenshot for a section."""
 
@@ -798,7 +824,7 @@ class SourceFrameSection(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    id: str = Field(pattern=r"^section-[0-9]{2}$")
+    id: str = Field(pattern=r"^section-[0-9]+$")
     source_start: float = Field(ge=0)
     source_end: float = Field(gt=0)
     candidate_start: float = Field(ge=0)
@@ -837,19 +863,22 @@ class SourceFrameManifest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    # Missing means the legacy schema. Version 2 removes the old global
+    # eight-section ceiling; provider requests page this complete local record.
+    schema_version: int = Field(default=1, ge=1, le=2)
     version_id: str = Field(pattern=r"^clip-[0-9]{2}-v[1-9][0-9]*$")
     source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     source_start: float = Field(ge=0)
     source_end: float = Field(gt=0)
-    sections: list[SourceFrameSection] = Field(min_length=2, max_length=8)
+    sections: list[SourceFrameSection] = Field(min_length=1)
     created_at: datetime = Field(default_factory=utc_now)
 
     @model_validator(mode="after")
     def validate_manifest(self) -> "SourceFrameManifest":
         if self.source_start >= self.source_end:
             raise ValueError("source frame manifest boundaries are invalid")
-        expected_ids = [f"section-{index:02d}" for index in range(1, len(self.sections) + 1)]
-        if [section.id for section in self.sections] != expected_ids:
+        section_numbers = [int(section.id.removeprefix("section-")) for section in self.sections]
+        if section_numbers != list(range(1, len(self.sections) + 1)):
             raise ValueError("source frame sections must use ordered stable IDs")
         prior_end = self.source_start
         for index, section in enumerate(self.sections):
@@ -864,7 +893,11 @@ class SourceFrameManifest(BaseModel):
             prior_end = section.source_end
             if index == 0 and section.selection_reason is not FrameSectionReason.OPENING:
                 raise ValueError("first source frame section must be opening")
-            if index == len(self.sections) - 1 and section.selection_reason is not FrameSectionReason.CLOSING:
+            if (
+                len(self.sections) > 1
+                and index == len(self.sections) - 1
+                and section.selection_reason is not FrameSectionReason.CLOSING
+            ):
                 raise ValueError("last source frame section must be closing")
         if abs(prior_end - self.source_end) > 0.01:
             raise ValueError("source frame sections must reach the selected interval end")
@@ -900,32 +933,43 @@ class ResearchCitation(BaseModel):
 
 
 class NarrationBeat(BaseModel):
-    """One source-time visual action, spoken line, and matching readable caption."""
+    """One semantic interval in the complete narration timeline.
+
+    The historic ``beat`` name remains in the persisted JSON field so saved
+    projects stay readable. New schema-version-3 plans use ``kind`` to
+    distinguish Gemini speech work units from explicit, visually justified
+    intentional silence.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
     source_start: float = Field(ge=0)
     source_end: float = Field(gt=0)
-    spoken_text: str = Field(min_length=3, max_length=220)
+    kind: NarrationSegmentKind = NarrationSegmentKind.SPEECH
+    spoken_text: str = Field(default="", max_length=2_000)
+    silence_reason: str = Field(default="", max_length=300)
     # An empty caption deliberately means no overlay for this visual beat.
     # When populated, it is a short exact phrase from spoken_text.
     caption_text: str = Field(min_length=0, max_length=72)
     emphasized_text: str = Field(min_length=0, max_length=40)
     placement: CaptionPlacement
     caption_mode: CaptionMode = CaptionMode.PHRASE
-    section_ids: list[str] = Field(default_factory=list, min_length=0, max_length=8)
+    section_ids: list[str] = Field(default_factory=list, min_length=0)
     visible_action: str | None = Field(default=None, max_length=300)
     actual_audio_duration_seconds: float | None = Field(default=None, gt=0, le=30)
+    pcm_duration_seconds: float | None = Field(default=None, gt=0)
+    audible_start_seconds: float | None = Field(default=None, ge=0)
+    audible_end_seconds: float | None = Field(default=None, gt=0)
+    scheduled_start_seconds: float | None = Field(default=None, ge=0)
+    scheduled_end_seconds: float | None = Field(default=None, gt=0)
+    alignment_status: NarrationAlignmentStatus = NarrationAlignmentStatus.NOT_ATTEMPTED
 
     @field_validator("spoken_text")
     @classmethod
     def normalize_beat_text(cls, value: str) -> str:
-        normalized = " ".join(value.split())
-        if not normalized:
-            raise ValueError("narration beat text cannot be blank")
-        return normalized
+        return " ".join(value.split())
 
-    @field_validator("caption_text", "emphasized_text")
+    @field_validator("caption_text", "emphasized_text", "silence_reason")
     @classmethod
     def normalize_optional_beat_text(cls, value: str) -> str:
         """Preserve an intentional empty caption for a model-selected no-text beat."""
@@ -936,6 +980,28 @@ class NarrationBeat(BaseModel):
     def validate_beat(self) -> "NarrationBeat":
         if self.source_start >= self.source_end:
             raise ValueError("narration beat start must be before end")
+        if self.kind is NarrationSegmentKind.SPEECH:
+            if not self.spoken_text:
+                raise ValueError("a speech segment requires spoken text")
+            if self.silence_reason:
+                raise ValueError("a speech segment cannot include a silence reason")
+        else:
+            if self.spoken_text:
+                raise ValueError("an intentional-silence segment cannot include spoken text")
+            if not self.silence_reason:
+                raise ValueError("an intentional-silence segment requires a visible reason")
+            if self.caption_text or self.emphasized_text or self.caption_mode is not CaptionMode.NONE:
+                raise ValueError("an intentional-silence segment cannot include a caption")
+            if any(
+                value is not None
+                for value in (
+                    self.actual_audio_duration_seconds,
+                    self.pcm_duration_seconds,
+                    self.audible_start_seconds,
+                    self.audible_end_seconds,
+                )
+            ):
+                raise ValueError("an intentional-silence segment cannot claim generated audio")
         if not self.caption_text and (self.emphasized_text or self.caption_mode is not CaptionMode.NONE):
             raise ValueError("a beat without a caption must use mode none and no emphasized text")
         if self.caption_text and self.caption_mode is CaptionMode.NONE:
@@ -944,10 +1010,26 @@ class NarrationBeat(BaseModel):
             raise ValueError("narration beat emphasis must appear in the caption")
         if self.visible_action is not None and not self.visible_action.strip():
             raise ValueError("narration beat visible action cannot be blank")
-        if any(not re.fullmatch(r"section-[0-9]{2}", section_id) for section_id in self.section_ids):
+        if any(not re.fullmatch(r"section-[0-9]+", section_id) for section_id in self.section_ids):
             raise ValueError("narration beat section IDs are invalid")
         if len(self.section_ids) != len(set(self.section_ids)):
             raise ValueError("narration beat cannot repeat a section ID")
+        if (self.audible_start_seconds is None) != (self.audible_end_seconds is None):
+            raise ValueError("narration audible bounds must be recorded together")
+        if (
+            self.audible_start_seconds is not None
+            and self.audible_end_seconds is not None
+            and self.audible_start_seconds >= self.audible_end_seconds
+        ):
+            raise ValueError("narration audible start must be before audible end")
+        if (self.scheduled_start_seconds is None) != (self.scheduled_end_seconds is None):
+            raise ValueError("narration scheduled bounds must be recorded together")
+        if (
+            self.scheduled_start_seconds is not None
+            and self.scheduled_end_seconds is not None
+            and self.scheduled_start_seconds >= self.scheduled_end_seconds
+        ):
+            raise ValueError("narration scheduled start must be before scheduled end")
         return self
 
 
@@ -956,12 +1038,18 @@ class NarrationPlan(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    script: str = Field(min_length=20, max_length=600)
+    # Missing means a pre-correction absolute-source plan.
+    schema_version: int = Field(default=1, ge=1, le=3)
+    # Existing persisted plans predate an explicit provider timebase and used
+    # absolute source coordinates. The default keeps those records readable.
+    # Every new Gemini wire response must explicitly declare candidate_relative.
+    timebase: NarrationTimebase = NarrationTimebase.SOURCE_ABSOLUTE
+    script: str = Field(min_length=1)
     delivery_instruction: str = Field(min_length=10, max_length=500)
     voice: NarrationVoice
     rationale: str = Field(min_length=10, max_length=1_000)
-    evidence: list[RevisionEvidence] = Field(min_length=1, max_length=20)
-    beats: list[NarrationBeat] = Field(default_factory=list, max_length=8)
+    evidence: list[RevisionEvidence] = Field(min_length=1)
+    beats: list[NarrationBeat] = Field(default_factory=list, min_length=1)
 
     @field_validator("script", "delivery_instruction", "rationale")
     @classmethod
@@ -1026,7 +1114,7 @@ class QualityFinding(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    section_ids: list[str] = Field(min_length=1, max_length=8)
+    section_ids: list[str] = Field(min_length=1)
     candidate_start: float = Field(ge=0)
     candidate_end: float = Field(gt=0)
     criterion: QualityCriterion
@@ -1039,7 +1127,7 @@ class QualityFinding(BaseModel):
     def validate_quality_finding(self) -> "QualityFinding":
         if self.candidate_start >= self.candidate_end:
             raise ValueError("quality finding boundaries are invalid")
-        if any(not re.fullmatch(r"section-[0-9]{2}", section_id) for section_id in self.section_ids):
+        if any(not re.fullmatch(r"section-[0-9]+", section_id) for section_id in self.section_ids):
             raise ValueError("quality finding section IDs are invalid")
         return self
 
@@ -1054,9 +1142,9 @@ class QualityReview(BaseModel):
     ready_for_human_approval: bool
     rubric: QualityRubric
     summary: str = Field(min_length=8, max_length=1_000)
-    findings: list[QualityFinding] = Field(default_factory=list, max_length=20)
+    findings: list[QualityFinding] = Field(default_factory=list)
     reusable_prompt_instruction: str = Field(min_length=8, max_length=800)
-    rendered_frame_paths: list[str] = Field(default_factory=list, max_length=8)
+    rendered_frame_paths: list[str] = Field(default_factory=list)
     usage: ProviderUsage | None = None
     created_at: datetime = Field(default_factory=utc_now)
 
@@ -1092,13 +1180,13 @@ class NarrationDraft(BaseModel):
     id: str = Field(pattern=r"^narration-[1-9][0-9]*$")
     request: NarrationRequest
     plan: NarrationPlan
-    estimated_word_count: int = Field(ge=1, le=200)
-    audio_duration_seconds: float = Field(gt=0, le=120)
+    estimated_word_count: int = Field(ge=1)
+    audio_duration_seconds: float = Field(gt=0)
     research_queries: list[str] = Field(default_factory=list, max_length=20)
     citations: list[ResearchCitation] = Field(default_factory=list, max_length=50)
     script_usage: ProviderUsage | None = None
     tts_usage: ProviderUsage | None = None
-    tts_usages: list[ProviderUsage] = Field(default_factory=list, max_length=8)
+    tts_usages: list[ProviderUsage] = Field(default_factory=list)
     quality_reviews: list[QualityReview] = Field(default_factory=list, max_length=6)
     artifacts: NarrationArtifacts
     created_at: datetime = Field(default_factory=utc_now)
@@ -1124,6 +1212,7 @@ class RevisionArtifacts(BaseModel):
 
     preview_path: str
     context_proxy_path: str | None = None
+    context_proxy_paths: list[str] = Field(default_factory=list)
     output_path: str | None = None
 
     @field_validator("preview_path")
@@ -1135,6 +1224,11 @@ class RevisionArtifacts(BaseModel):
     @classmethod
     def validate_optional_paths(cls, value: str | None) -> str | None:
         return _safe_relative_artifact_path(value) if value is not None else None
+
+    @field_validator("context_proxy_paths")
+    @classmethod
+    def validate_context_paths(cls, values: list[str]) -> list[str]:
+        return [_safe_relative_artifact_path(value) for value in values]
 
 
 class RevisionVersion(BaseModel):
@@ -1320,8 +1414,10 @@ class ActiveOperation(BaseModel):
     heartbeat_at: datetime = Field(default_factory=utc_now)
     completed_units: int = Field(default=0, ge=0)
     total_units: int = Field(default=1, ge=1)
+    current_unit: str | None = Field(default=None, max_length=300)
     candidate_id: str | None = Field(default=None, pattern=r"^clip-[0-9]+$")
     retryable: bool = False
+    cancel_requested: bool = False
 
     @model_validator(mode="after")
     def validate_progress(self) -> "ActiveOperation":

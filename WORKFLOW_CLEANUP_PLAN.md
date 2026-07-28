@@ -1,6 +1,8 @@
 # Workflow Cleanup Plan
 
-Status: **Implementation approved 2026-07-27 — active Phase 10D cleanup**
+Status: **Historical Phase 10D cleanup record — implemented 2026-07-27**
+
+Duration note: statements below describing the fixed four-beat runtime remain historical/current-runtime findings only. The owner-approved `GB-DA-001-v0.2` correction and its dependent governing documents control all new duration-agnostic implementation work.
 
 User direction recorded 2026-07-27:
 

@@ -11,6 +11,7 @@ from typing import Callable, Protocol
 
 from .captions import write_ass_captions
 from .config import Settings
+from .media import scaled_media_work_timeout
 from .models import (
     CandidateDecision,
     ClipCandidate,
@@ -21,9 +22,15 @@ from .models import (
     SourceInfo,
     Stage,
     TranscriptWord,
+    utc_now,
 )
 from .projects import ProjectNotFoundError, ProjectStateError, ProjectStore
-from .reframe import FramingPlan, analyze_framing
+from .reframe import (
+    FramingPlan,
+    ReframeCancelled,
+    analyze_framing,
+    framing_windows,
+)
 from .transcribe import TranscriptionError, load_transcript
 
 
@@ -31,7 +38,10 @@ PREVIEW_WIDTH = 540
 PREVIEW_HEIGHT = 960
 EXPORT_WIDTH = 1080
 EXPORT_HEIGHT = 1920
-RENDER_TIMEOUT_SECONDS = 900
+PREVIEW_SECONDS_PER_MEDIA_SECOND = 8.0
+EXPORT_SECONDS_PER_MEDIA_SECOND = 12.0
+MIN_RENDER_TIMEOUT_SECONDS = 120
+MEDIA_DURATION_TOLERANCE_SECONDS = 0.10
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 FramingAnalyzer = Callable[[Path, ClipCandidate, SourceInfo], FramingPlan]
@@ -104,12 +114,17 @@ class FFmpegPreviewRenderer:
             narration_path=narration_path,
         )
         _append_render_log(log_path, {"event": "ffmpeg", "candidate_id": candidate.id, "arguments": command})
+        timeout_seconds = render_timeout_seconds(
+            candidate.end - candidate.start,
+            full_resolution=False,
+        )
         try:
-            self._runner(command, check=True, capture_output=True, text=True, timeout=RENDER_TIMEOUT_SECONDS)
+            self._runner(command, check=True, capture_output=True, text=True, timeout=timeout_seconds)
             validate_rendered_preview(
                 temporary_path,
                 runner=self._runner,
                 require_audio=narration_path is not None or (has_audio and audio_policy is not EditorialAudioPolicy.NO_AUDIO),
+                expected_duration=candidate.end - candidate.start,
             )
             os.replace(temporary_path, output_path)
             _append_render_log(log_path, {"event": "validated", "candidate_id": candidate.id, "output": str(output_path)})
@@ -161,14 +176,19 @@ class FFmpegFullRenderer:
             narration_path=narration_path,
         )
         _append_render_log(log_path, {"event": "ffmpeg", "candidate_id": candidate.id, "arguments": command})
+        timeout_seconds = render_timeout_seconds(
+            candidate.end - candidate.start,
+            full_resolution=True,
+        )
         try:
-            self._runner(command, check=True, capture_output=True, text=True, timeout=RENDER_TIMEOUT_SECONDS)
+            self._runner(command, check=True, capture_output=True, text=True, timeout=timeout_seconds)
             _validate_rendered_media(
                 temporary,
                 EXPORT_WIDTH,
                 EXPORT_HEIGHT,
                 self._runner,
                 require_audio=narration_path is not None or (has_audio and audio_policy is not EditorialAudioPolicy.NO_AUDIO),
+                expected_duration=candidate.end - candidate.start,
             )
             os.replace(temporary, output)
             _append_render_log(log_path, {"event": "validated", "candidate_id": candidate.id, "output": str(output)})
@@ -202,6 +222,20 @@ def build_preview_command(
         has_audio=has_audio,
         audio_policy=audio_policy,
         narration_path=narration_path,
+    )
+
+
+def render_timeout_seconds(duration_seconds: float, *, full_resolution: bool) -> int:
+    """Scale one FFmpeg render unit without imposing a final-output duration rule."""
+
+    return scaled_media_work_timeout(
+        duration_seconds,
+        seconds_per_media_second=(
+            EXPORT_SECONDS_PER_MEDIA_SECOND
+            if full_resolution
+            else PREVIEW_SECONDS_PER_MEDIA_SECOND
+        ),
+        minimum_seconds=MIN_RENDER_TIMEOUT_SECONDS,
     )
 
 
@@ -344,13 +378,32 @@ def _scene_expression(scene_crop, candidate_start: float) -> tuple[object, str]:
     return scene_crop, expression
 
 
-def validate_rendered_preview(path: Path, runner: Runner = subprocess.run, require_audio: bool = True) -> None:
+def validate_rendered_preview(
+    path: Path,
+    runner: Runner = subprocess.run,
+    require_audio: bool = True,
+    expected_duration: float | None = None,
+) -> None:
     """Accept only a completed 540×960 H.264 preview, with AAC when source audio exists."""
 
-    _validate_rendered_media(path, PREVIEW_WIDTH, PREVIEW_HEIGHT, runner, require_audio=require_audio)
+    _validate_rendered_media(
+        path,
+        PREVIEW_WIDTH,
+        PREVIEW_HEIGHT,
+        runner,
+        require_audio=require_audio,
+        expected_duration=expected_duration,
+    )
 
 
-def _validate_rendered_media(path: Path, width: int, height: int, runner: Runner, require_audio: bool = True) -> None:
+def _validate_rendered_media(
+    path: Path,
+    width: int,
+    height: int,
+    runner: Runner,
+    require_audio: bool = True,
+    expected_duration: float | None = None,
+) -> None:
     if not path.is_file() or path.stat().st_size == 0:
         raise RenderError("Preview rendering did not create a usable file.")
     command = [
@@ -358,7 +411,7 @@ def _validate_rendered_media(path: Path, width: int, height: int, runner: Runner
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,codec_name,width,height",
+        "format=duration:stream=codec_type,codec_name,width,height",
         "-of",
         "json",
         str(path),
@@ -371,6 +424,10 @@ def _validate_rendered_media(path: Path, width: int, height: int, runner: Runner
             raise ValueError("wrong dimensions")
         if video.get("codec_name") != "h264":
             raise ValueError("wrong codecs")
+        if expected_duration is not None:
+            duration = float(json.loads(result.stdout).get("format", {}).get("duration"))
+            if abs(duration - expected_duration) > MEDIA_DURATION_TOLERANCE_SECONDS:
+                raise ValueError("wrong duration")
         if require_audio:
             audio = next(stream for stream in streams if stream.get("codec_type") == "audio")
             if audio.get("codec_name") != "aac":
@@ -421,14 +478,70 @@ class PreviewService:
             source_path = _project_source_path(project, project_dir)
             transcript = load_transcript(project_dir)
             words = [word for segment in transcript.segments for word in segment.words]
+            pending = [
+                candidate
+                for candidate in project.candidates
+                if not (
+                    candidate.preview_path
+                    and preview_path(project_dir, candidate.id).is_file()
+                    and candidate.framing_mode is not None
+                )
+            ]
+            total_units = sum(
+                len(framing_windows(candidate.start, candidate.end)) + 1
+                for candidate in pending
+            )
+            completed_units = 0
+            _update_preview_work(
+                self._store,
+                project_id,
+                completed_units=0,
+                total_units=max(1, total_units),
+                current_unit="Preparing bounded framing work",
+            )
             for index, candidate in enumerate(project.candidates):
                 output = preview_path(project_dir, candidate.id)
                 if candidate.preview_path and output.is_file() and candidate.framing_mode is not None:
                     continue
-                plan = self._framing_analyzer(source_path, candidate, project.source)
+                if _preview_cancel_requested(self._store, project_id):
+                    raise ReframeCancelled("The local preview operation was cancelled.")
+                window_count = len(framing_windows(candidate.start, candidate.end))
+                if self._framing_analyzer is analyze_framing:
+                    plan = analyze_framing(
+                        source_path,
+                        candidate,
+                        project.source,
+                        progress=lambda done, total, window, base=completed_units, candidate_id=candidate.id: _update_preview_work(
+                            self._store,
+                            project_id,
+                            completed_units=base + done,
+                            total_units=max(1, total_units),
+                            current_unit=(
+                                f"{candidate_id}: framing window {done}/{total} "
+                                f"({window.start:.2f}s–{window.end:.2f}s)"
+                            ),
+                            candidate_id=candidate_id,
+                        ),
+                        cancellation_requested=lambda: _preview_cancel_requested(
+                            self._store,
+                            project_id,
+                        ),
+                    )
+                else:
+                    plan = self._framing_analyzer(source_path, candidate, project.source)
+                completed_units += window_count
+                _update_preview_work(
+                    self._store,
+                    project_id,
+                    completed_units=completed_units,
+                    total_units=max(1, total_units),
+                    current_unit=f"{candidate.id}: rendering preview",
+                    candidate_id=candidate.id,
+                )
                 candidate = candidate.model_copy(update={"framing_mode": plan.mode})
                 project.candidates[index] = candidate
                 project.active_stage = Stage.PREVIEW
+                _sync_active_operation(project, self._store)
                 self._store.save(project)
                 captions = subtitle_path(project_dir, candidate.id)
                 write_ass_captions(words, candidate.start, candidate.end, captions)
@@ -443,7 +556,19 @@ class PreviewService:
                 )
                 candidate = candidate.model_copy(update={"preview_path": str(output.relative_to(project_dir))})
                 project.candidates[index] = candidate
+                _sync_active_operation(project, self._store)
                 self._store.save(project)
+                completed_units += 1
+                _update_preview_work(
+                    self._store,
+                    project_id,
+                    completed_units=completed_units,
+                    total_units=max(1, total_units),
+                    current_unit=f"{candidate.id}: preview validated",
+                    candidate_id=candidate.id,
+                )
+            if _preview_cancel_requested(self._store, project_id):
+                raise ReframeCancelled("The local preview operation was cancelled.")
             for stage in (Stage.REFRAMING, Stage.PREVIEW):
                 if stage not in project.completed_stages:
                     project.completed_stages.append(stage)
@@ -452,7 +577,7 @@ class PreviewService:
             project.error = None
             self._store.save(project)
             return project
-        except (RenderError, TranscriptionError) as error:
+        except (RenderError, TranscriptionError, ReframeCancelled) as error:
             return self._record_failure(project_id, str(error))
         except (OSError, ProjectNotFoundError, ProjectStateError, ValueError):
             return self._record_failure(project_id, "Preview rendering could not be completed. Retry the preview.")
@@ -475,6 +600,48 @@ class PreviewService:
         project.error = message
         self._store.save(project)
         return project
+
+
+def _preview_cancel_requested(store: ProjectStore, project_id: str) -> bool:
+    project = store.load(project_id)
+    return bool(
+        project.active_operation is not None
+        and project.active_operation.cancel_requested
+    )
+
+
+def _sync_active_operation(project: ProjectState, store: ProjectStore) -> None:
+    current = store.load(project.id)
+    if (
+        current.active_operation is not None
+        and project.active_operation is not None
+        and current.active_operation.id == project.active_operation.id
+    ):
+        project.active_operation = current.active_operation.model_copy(deep=True)
+
+
+def _update_preview_work(
+    store: ProjectStore,
+    project_id: str,
+    *,
+    completed_units: int,
+    total_units: int,
+    current_unit: str,
+    candidate_id: str | None = None,
+) -> None:
+    project = store.load(project_id)
+    if project.active_operation is None:
+        return
+    project.active_operation.stage = (
+        Stage.PREVIEW if "render" in current_unit or "validated" in current_unit else Stage.REFRAMING
+    )
+    project.active_operation.completed_units = min(completed_units, total_units)
+    project.active_operation.total_units = total_units
+    project.active_operation.current_unit = current_unit
+    project.active_operation.milestone = current_unit
+    project.active_operation.candidate_id = candidate_id
+    project.active_operation.heartbeat_at = utc_now()
+    store.save(project)
 
 
 class ExportService:

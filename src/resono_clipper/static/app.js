@@ -17,6 +17,7 @@ const backToProjects = $("#back-to-projects");
 const projectName = $("#project-name");
 const projectSubtitle = $("#project-subtitle");
 const projectState = $("#project-state");
+const cancelOperation = $("#cancel-operation");
 const stepPlan = $("#step-plan");
 const stepReview = $("#step-review");
 const stepCreate = $("#step-create");
@@ -290,7 +291,29 @@ function renderOperationState(project) {
   const { label, className } = operationDisplay(project);
   projectState.className = `operation-state ${className}`;
   projectState.textContent = label;
+  const operation = project.active_operation;
+  cancelOperation.classList.toggle("hidden", !operation || operation.retryable);
+  cancelOperation.disabled = operation?.cancel_requested === true;
+  cancelOperation.textContent = operation?.cancel_requested
+    ? "Stopping after this step…"
+    : "Stop after this step";
 }
+
+cancelOperation.addEventListener("click", async () => {
+  if (!currentProject?.active_operation || currentProject.active_operation.retryable) return;
+  cancelOperation.disabled = true;
+  try {
+    currentProject = await requestJson(
+      `/api/projects/${encodeURIComponent(currentProject.id)}/operation/cancel`,
+      { method: "POST" },
+    );
+    renderOperationState(currentProject);
+    showStatus("Stop requested. The current bounded step will finish safely, then the saved work can be retried.", false);
+  } catch (error) {
+    cancelOperation.disabled = false;
+    showStatus(error.message || "The stop request could not be saved.", true);
+  }
+});
 
 function renderAnalysis() {
   const previewReady = currentProject.completed_stages.includes("preview");
@@ -696,7 +719,7 @@ async function loadNarrationDisclosure() {
     const research = disclosure.use_current_research
       ? " Current web research is enabled for audience and hook guidance."
       : " Current web research is off.";
-    narrationDisclosure.textContent = `When you create this draft, Gemini sees a few labeled screenshots from ${formatTimestamp(disclosure.source_start)}–${formatTimestamp(disclosure.source_end)} in this selected source moment—not the full video. It plans the voice and text; local tools render the draft for your review. Voice generation stops at ${disclosure.tts_request_budget} requests and reuses unchanged beats.${research}`;
+    narrationDisclosure.textContent = `When you create this draft, Gemini receives bounded, ordered visual windows covering ${formatTimestamp(disclosure.source_start)}–${formatTimestamp(disclosure.source_end)}. It plans a complete variable-length speech and intentional-silence timeline; local tools measure, schedule, and render it for your review. Each new speech segment uses at most ${disclosure.tts_requests_per_speech_segment} voice request per plan attempt, and unchanged accepted audio is reused during correction.${research}`;
     renderDirectionControls();
   } catch (error) {
     narrationDisclosure.textContent = error.message || "Draft creation is not available for this source moment yet.";
@@ -815,12 +838,26 @@ function noteCard(note) {
   return card;
 }
 
-function renderVisualDisclosure(notes) {
+async function renderVisualDisclosure(notes) {
   const readyNotes = notes.filter((note) => note.ready);
   generateImprovedPreview.disabled = !readyNotes.length || isWorking(currentProject);
-  resolutionDisclosure.textContent = readyNotes.length
-    ? `Gemini will receive only the small source context needed for your ${readyNotes.length} saved change${readyNotes.length === 1 ? "" : "s"}. It will not add AI narration on this route.`
-    : "Save a precise change first. This route does not create a new AI narration.";
+  if (!readyNotes.length) {
+    resolutionDisclosure.textContent = "Save a precise change first. This route does not create a new AI narration.";
+    return;
+  }
+  const candidate = currentPhaseTwoCandidate();
+  if (!candidate) return;
+  try {
+    const disclosure = await requestJson(
+      `/api/projects/${encodeURIComponent(currentProject.id)}/candidates/${encodeURIComponent(candidate.id)}/editorial/disclosure`,
+    );
+    const ranges = disclosure.windows
+      .map((window) => `${formatTimestamp(window.source_start)}–${formatTimestamp(window.source_end)}`)
+      .join(", ");
+    resolutionDisclosure.textContent = `Gemini will review ${disclosure.window_count} bounded source window${disclosure.window_count === 1 ? "" : "s"} in order (${ranges}) for your ${readyNotes.length} saved change${readyNotes.length === 1 ? "" : "s"}. It will not add AI narration on this route.`;
+  } catch (error) {
+    resolutionDisclosure.textContent = error.message || "The exact bounded Gemini review windows could not be loaded.";
+  }
 }
 
 function renderRevisionResult(versions) {
@@ -943,7 +980,10 @@ function narrationTimingDetails(beats) {
   const list = document.createElement("ul");
   for (const beat of beats) {
     const item = document.createElement("li");
-    item.textContent = `${formatTimestamp(beat.source_start)}–${formatTimestamp(beat.source_end)}: ${beat.caption_text ? `“${beat.caption_text}”` : "no text"}`;
+    const treatment = beat.kind === "intentional_silence"
+      ? `intentional silence — ${beat.silence_reason}`
+      : (beat.caption_text ? `speech — “${beat.caption_text}”` : "speech — no text");
+    item.textContent = `${formatTimestamp(beat.source_start)}–${formatTimestamp(beat.source_end)}: ${treatment}`;
     list.append(item);
   }
   details.append(summary, list);

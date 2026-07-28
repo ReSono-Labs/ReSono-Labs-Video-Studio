@@ -20,11 +20,27 @@
 - [ ] Every kept clip shows its own truthful state and next action. A draft on one clip never labels another clip `Draft ready`.
 - [ ] Reopening a project with drafts lands on the results overview; clicking creation for an already completed clip is not the primary next action.
 - [ ] Precise timing/visual correction controls appear only after the user requests changes on a result.
-- [ ] Normal timed narration makes at most one initial TTS call per beat, reuses cached unchanged beat audio, and stops before exceeding the visible request budget.
+- [ ] Normal timed narration makes one initial TTS call per validated semantic speech segment, reuses cached unchanged segment audio, and stops before exceeding the visible work-unit correction budget.
 - [ ] A Gemini failure displays and persists only safe operation/model/status/quota/retry detail and never a key, prompt, payload, raw response, or provider reasoning.
 - [ ] The README maps every visible control to its local state change, background work, upload boundary, and next destination.
 
 Passing unit tests alone does not make the project complete. Version 1 is complete only when every required behavior below is demonstrated and recorded in `PROGRESS.md`.
+
+## Duration-Agnostic Gemini Correction Gate
+
+This gate is controlled by owner-approved `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2`.
+
+- [ ] Candidate and editorial-revision validation accepts any finite positive contiguous interval contained in the source and applies no universal 20–60-second rule.
+- [ ] New provider narration timing declares candidate-relative time and local conversion handles a nonzero source start exactly; no numeric-range heuristic guesses timebase.
+- [ ] New narration uses a variable ordered set of source-evidenced semantic speech and explicit visually justified silence intervals, not exactly four beats.
+- [ ] The combined timeline covers exactly `0..candidate_duration` with no overlap or uncovered interval. Intentional silence is valid when recorded and evidenced regardless of length; an unplanned gap fails regardless of length.
+- [ ] Every Gemini speech segment records exact decoded PCM duration and audible bounds before scheduling. Failure records preserve the sanitized measured values.
+- [ ] `word_sequence` captions require validated alignment of the exact generated Gemini audio. Alignment failure uses a truthful measured phrase-level treatment or rejects word choreography; it never fabricates evenly divided word timing.
+- [ ] The complete local visual manifest and transcript/editorial evidence may scale beyond eight sections and 120 seconds through bounded ordered windows with continuity and aggregation validation.
+- [ ] Provider/request size, retry, and timeout limits remain bounded per work unit or scale with known work; they do not truncate or reject an otherwise valid complete output.
+- [ ] Existing saved projects and legacy narration/manifests remain readable without mutation.
+- [ ] No new TTS provider, model, direct dependency, process, page, database, queue, publishing path, or arbitrary tool surface was added.
+- [ ] Source files, prior candidates, drafts, and exports remain unchanged and versioned.
 
 ## Public Repository Release Gate
 
@@ -136,7 +152,7 @@ Implementation may use fake Gemini candidates to build and test later determinis
 - Times outside duration clamped or rejected as specified
 - Start and end snap to word boundaries when words exist; visual-only candidates retain validated source timestamps
 - Punctuation and silence preference
-- 20–60 second AI candidate enforcement
+- Positive finite source-contained candidate enforcement with deterministic 5-second, 19-second, approximately 65-second, 130-second, and full-source cases
 - More-than-60% overlap deduplication
 - Overall score computed locally
 - Zero-candidate result with explanation
@@ -179,9 +195,9 @@ Implementation may use fake Gemini candidates to build and test later determinis
 
 ### Editorial Gemini Plan and Rendering (Phase 9)
 
-- Interior notes choose a candidate proxy; boundary-expansion notes choose only the documented 5-second-margin, clamped original-context proxy and reject requests above 120 seconds
-- Gemini upload disclosure identifies the exact bounded context, and the remote file deletion path runs after success and failure
-- Editorial response rejects missing/extra fields, wrong source hash/candidate/version, out-of-context bounds, non-contiguous cuts, and durations outside 20–60 seconds
+- Interior notes choose candidate context; boundary-expansion notes choose the documented 5-second-margin clamped original context and divide context longer than 120 seconds into deterministic ordered windows
+- Gemini upload disclosure identifies every exact bounded context window, and each remote file deletion path runs after success and failure
+- Editorial response rejects missing/extra fields, wrong source hash/candidate/version, out-of-context bounds, non-contiguous cuts, and nonpositive/out-of-source duration
 - Every altered boundary and overlay has valid source evidence
 - Unsupported synthetic voice, music, B-roll, arbitrary effects, tool execution, publication, and command text are rejected before rendering
 - Visual-only sources reject spoken caption requests; no-audio sources reject existing-audio cleanup or output audio mapping
@@ -196,6 +212,21 @@ Implementation may use fake Gemini candidates to build and test later determinis
 - Local clip claims require transcript/visual evidence; current external claims require saved citations
 - Post drafts are editable/copyable but produce no platform credential, publish, scheduling, analytics, or recurring task request
 - Provider usage is recorded only from returned exact metadata; absent metadata is represented as absent, not estimated
+
+### Duration-Agnostic Narration and Scaling
+
+- Candidate-relative `2–52` source-offset fixture maps segment `1–12` to source `3–14`
+- Missing, mixed, or unknown provider timebase is rejected
+- Legacy absolute-time narration records load without being rewritten
+- Shorter-than-20-second, approximately 65-second, and greater-than-120-second fixtures support variable semantic segment counts
+- Explicit silence longer than 1.25 seconds passes when visually evidenced; any uncovered gap fails
+- PCM duration and audible bounds determine scheduled end times and are retained in failure evidence
+- Exact generated-text alignment permits word choreography; mismatch/unavailable alignment cannot create guessed word times
+- A greater-than-120-second manifest uses multiple ordered bounded windows whose validated union covers the complete candidate
+- Missing, duplicated, reordered, hash-mismatched, or out-of-range manifest/context windows fail before provider aggregation
+- A deterministic 1,800-second structural fixture proves scalable planning/persistence without requiring one giant provider request or an expensive real render
+- A healthy long-running operation survives beyond the old whole-job deadline while a genuinely stalled work unit terminates safely
+- Final composed narration duration and rendered video duration equal the candidate duration
 
 ## Required Manual Fixture Review
 
@@ -265,6 +296,19 @@ Manual review must verify:
 
 The video itself, API key, and sensitive transcript content must not be committed.
 
+## Real Duration-Agnostic Acceptance Run
+
+Run only after all deterministic correction checks pass and the owner authorizes the external call. Use the owner's approximately 65-second continuous source case and record:
+
+- selected source/candidate duration and nonzero source offset when applicable
+- every bounded visual/context request window and its complete-coverage proof
+- Gemini model and built-in voice; exact returned usage metadata when present
+- candidate-relative semantic speech/silence plan and local source-time conversion
+- exact PCM duration, audible bounds, alignment result, scheduled bounds, and cache/retry behavior for every speech segment
+- final WAV, ASS, preview media facts, source/prior-artifact hash comparison, and human review decision
+
+The run fails if it is rejected at 60 seconds, coerced into four beats, loses later visual sections, fabricates word timing, hides an uncovered gap, exceeds a fixed whole-job timeout while still healthy, or changes the source/prior artifacts. Full-resolution export still requires the existing separate human approval.
+
 ## Manual Quality Gate for Each Approved Clip
 
 - [ ] Opening is intelligible without the previous source segment, or visually understandable for a silent source
@@ -292,7 +336,11 @@ Demonstrate useful behavior for:
 - Server restart after transcription
 - Boundary edit followed by preview failure
 - Rendering requested with no kept candidates
-- Narration plan that exceeds the safe word/duration budget
+- Narration plan with invalid semantic coverage, out-of-evidence speech, or an exceeded bounded work-unit request budget
+- Missing/mixed narration timebase
+- Generated-audio alignment mismatch during word-sequence captioning
+- Missing/reordered long-output manifest or context window
+- Healthy long job crossing the former whole-operation timeout and a distinct genuinely stalled work unit
 - Gemini TTS error or unusable returned audio
 - Narrated preview render failure
 - Attempt to create a narration final without user approval
@@ -309,12 +357,12 @@ A useful failure:
 
 Before requesting user acceptance:
 
-1. Read `SCOPE.md` completely.
+1. Read `GROUNDING-BASELINE.md` and `SCOPE.md` completely.
 2. Compare every top-level file and direct dependency with an in-scope requirement.
 3. Search for databases, queues, frontend frameworks, remote hosting, publishing, analytics, unbounded MCP access, B-roll, music, voice cloning, and other explicit non-goals.
 4. Remove unrequired implementation only when it was created by this build and removal is safe; otherwise report it.
 5. Confirm every phase Context Recheck exists in `PROGRESS.md`.
 6. Reread `EDITORIAL_PHASE_TWO.md` and compare every implemented editorial, audio, overlay, research, and revision behavior against it.
-7. Confirm documents describe the actual delivered behavior.
+7. Confirm documents describe the actual delivered behavior and that bounded work-unit controls are not represented as final-output limits.
 
 Any unexplained feature or dependency fails acceptance.

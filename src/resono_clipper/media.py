@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,7 @@ from .models import SourceInfo
 SUPPORTED_SUFFIXES = {".mp4", ".mov", ".mkv"}
 COPY_CHUNK_BYTES = 1024 * 1024
 MAX_DURATION_SECONDS = 1_800.0
+MAX_MEDIA_WORK_TIMEOUT_SECONDS = 21_600
 
 
 class MediaIntakeError(ValueError):
@@ -35,6 +37,30 @@ class ProbedVideo:
     height: int
     fps: float
     has_audio: bool
+
+
+def scaled_media_work_timeout(
+    duration_seconds: float,
+    *,
+    seconds_per_media_second: float,
+    minimum_seconds: int,
+    maximum_seconds: int = MAX_MEDIA_WORK_TIMEOUT_SECONDS,
+) -> int:
+    """Return a bounded work-unit timeout that scales with actual media length."""
+
+    if (
+        not math.isfinite(duration_seconds)
+        or duration_seconds <= 0
+        or not math.isfinite(seconds_per_media_second)
+        or seconds_per_media_second <= 0
+        or minimum_seconds <= 0
+        or maximum_seconds < minimum_seconds
+    ):
+        raise ValueError("media work timeout inputs are invalid")
+    return min(
+        maximum_seconds,
+        max(minimum_seconds, math.ceil(duration_seconds * seconds_per_media_second)),
+    )
 
 
 def intake_video(
