@@ -1,4 +1,4 @@
-"""Scene-aware, local vertical framing for generated short-video previews."""
+"""Scene-aware, local vertical framing for generated video previews."""
 
 from __future__ import annotations
 

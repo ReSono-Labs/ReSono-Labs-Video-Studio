@@ -294,7 +294,7 @@ def build_selection_prompt(
 ) -> str:
     """Give Gemini the source-specific transcript or explicit visual-only context and rubric."""
 
-    request = request_description.strip() or "Find the strongest self-contained moments for a clear, useful short video."
+    request = request_description.strip() or "Find the strongest self-contained moments for a clear, useful video."
     transcript_lines, transcript_compacted = _transcript_evidence_lines(
         _transcript_words(transcript)
     )

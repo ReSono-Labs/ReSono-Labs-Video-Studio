@@ -83,6 +83,9 @@ const phaseTwoIntent = $("#phase-two-intent");
 const phaseTwoText = $("#phase-two-text");
 const savePhaseTwoRequest = $("#save-phase-two-request");
 const phaseTwoNotes = $("#phase-two-notes");
+const narrationRevisionPanel = $("#narration-revision-panel");
+const narrationRevisionDisclosure = $("#narration-revision-disclosure");
+const generateRevisedNarration = $("#generate-revised-narration");
 const resolutionDisclosure = $("#resolution-disclosure");
 const generateImprovedPreview = $("#generate-improved-preview");
 const revisionResult = $("#revision-result");
@@ -101,6 +104,7 @@ let interviewDocument = null;
 let historyByCandidate = new Map();
 let loadedDirectionWasOverride = false;
 let fineTuneCandidateId = null;
+let fineTuneDraftId = null;
 
 videoInput.addEventListener("change", () => {
   const [file] = videoInput.files;
@@ -122,6 +126,7 @@ backToCreate.addEventListener("click", () => goToView("create"));
 backToResults.addEventListener("click", () => goToView("results"));
 phaseTwoCandidate.addEventListener("change", () => {
   phaseTwoCandidateId = phaseTwoCandidate.value;
+  fineTuneDraftId = null;
   resetFineTune();
   void renderPhaseTwo();
 });
@@ -133,6 +138,7 @@ narrationResearch.addEventListener("change", () => void loadNarrationDisclosure(
 markPhaseTwoMoment.addEventListener("click", markCandidateMoment);
 markOriginalMoment.addEventListener("click", markOriginalSourceMoment);
 generateImprovedPreview.addEventListener("click", () => void startEditorialResolution());
+generateRevisedNarration.addEventListener("click", () => void startNarrationRevision());
 creativeDirectionForm.addEventListener("submit", (event) => { event.preventDefault(); void createRemainingDrafts(); });
 interviewForm.addEventListener("submit", (event) => { event.preventDefault(); void sendInterviewTurn(); });
 phaseTwoNoteForm.addEventListener("submit", (event) => { event.preventDefault(); void saveEditorialNote(); });
@@ -841,6 +847,13 @@ function noteCard(note) {
 async function renderVisualDisclosure(notes) {
   const readyNotes = notes.filter((note) => note.ready);
   generateImprovedPreview.disabled = !readyNotes.length || isWorking(currentProject);
+  narrationRevisionPanel.classList.toggle("hidden", !fineTuneDraftId);
+  generateRevisedNarration.disabled = !fineTuneDraftId || !readyNotes.length || isWorking(currentProject);
+  if (fineTuneDraftId) {
+    narrationRevisionDisclosure.textContent = readyNotes.length
+      ? `This makes a new narrated draft from fresh bounded video evidence and ${readyNotes.length} saved change${readyNotes.length === 1 ? "" : "s"}. It preserves the current draft and does not use its old visual summary as evidence.`
+      : "Save a precise change first. This creates a new narration draft from fresh bounded video evidence and preserves the current draft.";
+  }
   if (!readyNotes.length) {
     resolutionDisclosure.textContent = "Save a precise change first. This route does not create a new AI narration.";
     return;
@@ -956,6 +969,7 @@ function renderNarration(versions) {
       requestChanges.textContent = "Request changes";
       requestChanges.addEventListener("click", () => {
         fineTuneCandidateId = currentPhaseTwoCandidate().id;
+        fineTuneDraftId = draft.id;
         fineTunePanel.classList.remove("hidden");
         fineTunePanel.open = true;
         fineTunePanel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1106,6 +1120,34 @@ function resetFineTune() {
   phaseTwoText.value = "";
   savePhaseTwoRequest.textContent = "Save this change";
   phaseTwoAnchor.textContent = "This change applies to the whole draft. Mark a moment only when timing matters.";
+}
+
+async function startNarrationRevision() {
+  const candidate = currentPhaseTwoCandidate();
+  const version = currentHistory?.versions?.at(-1);
+  const draft = version?.narration_drafts?.find((item) => item.id === fineTuneDraftId);
+  const readyNotes = (currentHistory?.notes || []).filter((note) => note.ready && note.version_id === version?.id);
+  if (!candidate || !draft || !readyNotes.length) {
+    showStatus("Open a narrated draft and save at least one precise change before rebuilding it.", true);
+    return;
+  }
+  generateRevisedNarration.disabled = true;
+  generateRevisedNarration.textContent = "Creating revised narration…";
+  try {
+    const project = await requestJson(
+      `/api/projects/${encodeURIComponent(currentProject.id)}/candidates/${encodeURIComponent(candidate.id)}/editorial/narration`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft.request),
+      },
+    );
+    displayProject(project, "Gemini is reviewing fresh bounded video evidence and your saved changes before creating a new narrated draft.");
+  } catch (error) {
+    showStatus(error.message || "The revised narrated draft could not be started.", true);
+    generateRevisedNarration.textContent = "Create revised narrated draft";
+    renderVisualDisclosure(currentHistory?.notes || []);
+  }
 }
 
 async function startEditorialResolution() {

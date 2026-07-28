@@ -42,6 +42,7 @@ from resono_clipper.revise import (
     EditorialRevisionService,
     GeminiFileEditorialClient,
     _bounded_editorial_transcript_lines,
+    editorial_response_schema,
     validate_editorial_response,
 )
 from resono_clipper.transcribe import transcript_path
@@ -134,9 +135,15 @@ def test_editorial_resolution_uses_only_context_and_preserves_version_history(se
     captured: dict[str, object] = {}
 
     class FakeClient:
-        def analyze(self, proxy_path: Path, prompt: str) -> EditorialPlanResult:
+        def analyze(
+            self,
+            proxy_path: Path,
+            prompt: str,
+            response_schema: dict[str, object],
+        ) -> EditorialPlanResult:
             captured["proxy"] = proxy_path
             captured["prompt"] = prompt
+            captured["response_schema"] = response_schema
             return EditorialPlanResult(
                 response=_plan(store.load(project_id).source.sha256),
                 usage=ProviderUsage(input_tokens=123, output_tokens=45, total_tokens=168),
@@ -192,6 +199,7 @@ def test_editorial_resolution_uses_only_context_and_preserves_version_history(se
     assert (project_dir / version.artifacts.context_proxy_path).read_bytes() == b"bounded proxy"
     assert version.usage is not None and version.usage.total_tokens == 168
     assert "Use a short factual headline" in captured["prompt"]
+    assert captured["response_schema"]["properties"]["version_id"]["enum"] == ["clip-01-v1"]
     assert captured["rendered_candidate"].start == 12
     assert captured["audio_policy"] is EditorialAudioPolicy.PRESERVE_SOURCE_AUDIO
     assert store.load(project_id).candidates[0].start == 10
@@ -213,7 +221,12 @@ def test_editorial_resolution_rejects_out_of_context_plan_without_new_version(se
     store, project_id, _project_dir, ledger = _project_with_editorial(settings, monkeypatch)
 
     class UnsafeClient:
-        def analyze(self, _proxy_path: Path, _prompt: str) -> EditorialPlanResult:
+        def analyze(
+            self,
+            _proxy_path: Path,
+            _prompt: str,
+            _response_schema: dict[str, object],
+        ) -> EditorialPlanResult:
             response = _plan(store.load(project_id).source.sha256)
             return EditorialPlanResult(response=response.model_copy(update={"context_end": 51}))
 
@@ -361,16 +374,23 @@ def test_editorial_service_routes_long_context_through_independent_window_reques
     captured: dict[str, object] = {}
 
     class WindowedClient:
-        def analyze(self, _proxy_path: Path, _prompt: str) -> EditorialPlanResult:
+        def analyze(
+            self,
+            _proxy_path: Path,
+            _prompt: str,
+            _response_schema: dict[str, object],
+        ) -> EditorialPlanResult:
             raise AssertionError("A long context was sent through the single-window client method.")
 
         def analyze_windowed(
             self,
             requests: list[EditorialContextWindowRequest],
             prompt: str,
+            response_schema: dict[str, object],
         ) -> EditorialPlanResult:
             captured["requests"] = requests
             captured["prompt"] = prompt
+            captured["response_schema"] = response_schema
             return EditorialPlanResult(
                 response=GeminiEditorialResponse(
                     source_sha256=project.source.sha256,
@@ -420,6 +440,7 @@ def test_editorial_service_routes_long_context_through_independent_window_reques
         (125, 150),
     ]
     assert all(request.window.duration_seconds <= 120 for request in requests)
+    assert captured["response_schema"]["properties"]["context_end"]["enum"] == [150]
     assert history is not None
     assert history.versions[-1].artifacts.context_proxy_paths == [
         "editorial/proxies/clip-01-v1-context-window-0001-of-0002.mp4",
@@ -492,7 +513,8 @@ def test_gemini_editorial_client_uploads_all_ordered_context_windows_and_deletes
         clock=lambda: 0.0,
     )
 
-    result = client.analyze_windowed(requests, "complete ordered context")
+    final_schema = GeminiEditorialResponse.model_json_schema()
+    result = client.analyze_windowed(requests, "complete ordered context", final_schema)
 
     assert result.response == response
     assert uploaded == proxies
@@ -507,6 +529,10 @@ def test_gemini_editorial_client_uploads_all_ordered_context_windows_and_deletes
         "gemini://editorial-2",
     ]
     assert "context-window-0002-of-0002" in calls[-1]["input"][0]["text"]
+    first_window_schema = calls[0]["response_format"]["schema"]
+    assert first_window_schema["properties"]["source_sha256"]["enum"] == ["a" * 64]
+    assert first_window_schema["properties"]["version_id"]["enum"] == ["clip-01-v1"]
+    assert first_window_schema["properties"]["window_id"]["enum"] == [windows[0].id]
 
 
 def test_windowed_editorial_client_rejects_hash_mismatch_and_deletes_remote_file(tmp_path: Path) -> None:
@@ -557,7 +583,11 @@ def test_windowed_editorial_client_rejects_hash_mismatch_and_deletes_remote_file
     )
 
     with pytest.raises(EditorialResolutionError, match="does not match"):
-        client.analyze_windowed([request], "complete context")
+        client.analyze_windowed(
+            [request],
+            "complete context",
+            GeminiEditorialResponse.model_json_schema(),
+        )
     assert deleted == ["files/editorial-window"]
 
 
@@ -587,5 +617,23 @@ def test_gemini_editorial_client_deletes_remote_file_after_failure(tmp_path: Pat
     )
 
     with pytest.raises(EditorialResolutionError, match="could not review"):
-        client.analyze(proxy, "prompt")
+        client.analyze(proxy, "prompt", GeminiEditorialResponse.model_json_schema())
     assert deleted == ["files/editorial"]
+
+
+def test_editorial_response_schema_binds_every_local_identity(settings, monkeypatch) -> None:
+    store, project_id, _project_dir, ledger = _project_with_editorial(settings, monkeypatch)
+    project = store.load(project_id)
+    history = ledger.load_history(project_id, "clip-01")
+    assert history is not None
+    version = history.versions[-1]
+    context = ContextSelection(kind="candidate", source_start=10, source_end=50)
+
+    schema = editorial_response_schema(project, version, context)
+    properties = schema["properties"]
+
+    assert properties["source_sha256"]["enum"] == [project.source.sha256]
+    assert properties["candidate_id"]["enum"] == ["clip-01"]
+    assert properties["version_id"]["enum"] == ["clip-01-v1"]
+    assert properties["context_start"]["enum"] == [10]
+    assert properties["context_end"]["enum"] == [50]

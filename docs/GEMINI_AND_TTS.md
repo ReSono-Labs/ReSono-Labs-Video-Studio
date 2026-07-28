@@ -5,7 +5,7 @@ The application uses three model settings for different jobs. They are process-l
 | Setting | Default | Job |
 |---|---|---|
 | `RESONO_GEMINI_MODEL` | `gemini-3.6-flash` | Multimodal source-video clip selection and bounded editorial revision plans |
-| `RESONO_GEMINI_DIRECTOR_MODEL` | same as `RESONO_GEMINI_MODEL` | Planning/URL/Search guidance, screenshot-based creative direction, and optional critique |
+| `RESONO_GEMINI_DIRECTOR_MODEL` | same as `RESONO_GEMINI_MODEL` | Planning/URL/Search guidance, bounded direct-video narration direction/verification, and optional screenshot critique |
 | `RESONO_GEMINI_TTS_MODEL` | `gemini-3.1-flash-tts-preview` | Audio-only text-to-speech generation |
 
 The defaults match the API behavior implemented and tested in this repository as of 2026-07-27. Provider model availability, pricing, and preview status can change.
@@ -47,7 +47,7 @@ Do not use these as the main analysis model:
 
 ## Requirements for the director model
 
-`RESONO_GEMINI_DIRECTOR_MODEL` receives labeled source/render screenshots and strict local context. It must support image input, structured output, the Interactions API, and the thinking configuration used by the application. It does not need to be a TTS model.
+`RESONO_GEMINI_DIRECTOR_MODEL` receives bounded source video for narration planning and factual verification, representative rendered screenshots for optional visual critique, and strict local context for planning/research guidance. It must support video and image input, File API media, structured output, the Interactions API, and the thinking configuration used by the application. It does not need to be a TTS model.
 
 Leaving it unset is safest: it follows the validated main model.
 
@@ -85,7 +85,9 @@ Voice and delivery are related but different. The voice selects a built-in speak
 The currently committed backend:
 
 - requires a variable complete semantic timeline of speech and explicit, visually justified intentional silence;
+- plans against bounded direct-video evidence and separately verifies each speech claim against the relevant video window before TTS;
 - validates every interval before TTS and rejects any overlap or uncovered time;
+- ends each speech/caption interval at its measured PCM endpoint and records any remaining verified visual time as explicit caption-free quiet;
 - makes at most one initial TTS request per exact speech segment;
 - caches unchanged exact Gemini PCM inside the active draft;
 - never time-stretches the returned Gemini voice or the source video;
@@ -104,7 +106,7 @@ The owner-approved `GB-DA-001-v0.2` contract now controls new narration drafts. 
 
 Local code measures decoded PCM and audible bounds before scheduling. The existing Faster Whisper dependency may validate exact generated-audio word alignment for `word_sequence` captions; it does not generate or alter the voice. When alignment is unavailable, the renderer must use truthful measured phrase timing or reject word choreography, never invent evenly divided word timestamps.
 
-Visual evidence and editorial context are supplied through bounded ordered windows whose validated union covers the complete selected interval. The correction is not delivered until the deterministic short/65-second/greater-than-120-second/scaling tests and the owner-authorized real approximately 65-second Gemini/TTS run pass.
+Visual evidence and editorial context are supplied through bounded ordered windows whose validated union covers the complete selected interval. The deterministic short/65-second/greater-than-120-second/scaling tests and the owner-authorized real continuous 65.28-second Gemini/TTS run pass. Human review remains required for subjective quality and before full-resolution export.
 
 ## Add or change a voice in code
 
@@ -131,7 +133,7 @@ Use a disposable project and run:
 Then verify one real action appropriate to the changed model:
 
 - main model: analyze one real source and confirm source-specific candidates;
-- director model: create one screenshot-grounded draft plan;
+- director model: create one direct-video-grounded draft plan and confirm its saved claim-verification audit;
 - TTS model: create one narration draft and confirm playable local WAV/video.
 
 Check the saved safe model identifier and provider dashboard. Never record the key, raw provider response, or private source media in Git.

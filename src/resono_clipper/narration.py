@@ -20,7 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .captions import TimedNarrationCaption, write_ass_captions, write_timed_narration_captions
 from .config import Settings
-from .editorial import ContextSelection, EditorialError, EditorialLedgerService
+from .editorial import ContextSelection, ContextWindow, EditorialError, EditorialLedgerService, context_windows
 from .frame_manifest import (
     FrameManifestError,
     ManifestWindow,
@@ -30,6 +30,7 @@ from .frame_manifest import (
 )
 from .models import (
     CandidateRevisionHistory,
+    CaptionMode,
     NarrationBeat,
     EditorialAudioPolicy,
     EditorialBrief,
@@ -69,7 +70,9 @@ from .revise import (
     _remote_state_name,
     _validation_summary,
     _verify_source_hash,
+    create_context_proxy,
 )
+from .select import REMOTE_DELETE_RETRY_SECONDS, REMOTE_POLL_SECONDS, REMOTE_PROCESSING_TIMEOUT_SECONDS
 from .transcribe import FasterWhisperTranscriber, NoUsableSpeechError, Transcriber, TranscriptionError, load_transcript
 
 
@@ -129,6 +132,8 @@ class NarrationPlanResult:
     research_queries: tuple[str, ...] = ()
     deletion_warning: str | None = None
     interaction_id: str | None = None
+    grounding_audit: tuple[dict[str, object], ...] = ()
+    grounding_failures: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,6 +170,36 @@ class _VisualWindowAnalysis(BaseModel):
     visible_sequence_summary: str = Field(min_length=3, max_length=120)
 
 
+class _VideoClaimVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    beat_index: int = Field(ge=0)
+    supported: bool
+    evidence: str = Field(min_length=3, max_length=500)
+    issue: str = Field(default="", max_length=500)
+
+
+class _VideoWindowVerification(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: int = Field(ge=1, le=1)
+    source_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+    version_id: str = Field(pattern=r"^clip-[0-9]{2}-v[1-9][0-9]*$")
+    window_id: str = Field(min_length=1, max_length=100)
+    window_index: int = Field(ge=1)
+    window_count: int = Field(ge=1)
+    verdicts: list[_VideoClaimVerdict]
+
+
+@dataclass(frozen=True)
+class NarrationVideoWindowRequest:
+    window: ContextWindow
+    proxy_path: Path
+    source_sha256: str
+    version_id: str
+    candidate_source_start: float
+
+
 @dataclass(frozen=True)
 class TTSResult:
     pcm: bytes
@@ -195,6 +230,7 @@ class GeminiNarrationDirector(Protocol):
         frame_paths: list[Path],
         prompt: str,
         use_current_research: bool,
+        video_requests: tuple[NarrationVideoWindowRequest, ...] = (),
     ) -> NarrationPlanResult:
         """Return one strict plan from the bounded local source-frame manifest."""
 
@@ -205,6 +241,13 @@ class GeminiNarrationDirector(Protocol):
     ) -> NarrationCorrectionResult:
         """Continue the active Gemini planning session after one local gate failure."""
 
+    def verify(
+        self,
+        plan: NarrationPlan,
+        video_requests: tuple[NarrationVideoWindowRequest, ...],
+    ) -> tuple[tuple[dict[str, object], ...], tuple[str, ...]]:
+        """Check every factual speech unit against the actual bounded video."""
+
 
 class GeminiTTSClient(Protocol):
     def synthesize(self, script: str, delivery_instruction: str, voice: NarrationVoice) -> TTSResult:
@@ -212,12 +255,7 @@ class GeminiTTSClient(Protocol):
 
 
 class GeminiFileNarrationDirector:
-    """Image-only Gemini director call with optional Google Search grounding.
-
-    The retained class name keeps the existing injection seam stable.  It no
-    longer uploads the selected video: only the compact local frame manifest
-    is encoded directly into the one Interaction request.
-    """
+    """Bounded-video Gemini director with a legacy image-only test seam."""
 
     def __init__(
         self,
@@ -234,8 +272,16 @@ class GeminiFileNarrationDirector:
         frame_paths: list[Path],
         prompt: str,
         use_current_research: bool,
+        video_requests: tuple[NarrationVideoWindowRequest, ...] = (),
     ) -> NarrationPlanResult:
         client = self._create_client()
+        if video_requests:
+            return self._plan_from_videos(
+                client,
+                prompt + "\n" + _narration_video_section_map(manifest),
+                video_requests,
+                use_current_research=use_current_research,
+            )
         try:
             if len(frame_paths) != len(manifest.sections):
                 raise NarrationError("The local source-frame map is incomplete. Create a new voice draft before continuing.")
@@ -321,6 +367,244 @@ class GeminiFileNarrationDirector:
             logger.exception("Image-only Gemini narration planning failed")
             raise NarrationError(_provider_failure_message(error, "create a narration draft")) from error
 
+    def _plan_from_videos(
+        self,
+        client: object,
+        prompt: str,
+        requests: tuple[NarrationVideoWindowRequest, ...],
+        *,
+        use_current_research: bool,
+    ) -> NarrationPlanResult:
+        remote_files: list[object] = []
+        deletion_warnings: list[str] = []
+        usages: list[ProviderUsage] = []
+        try:
+            for request in requests:
+                remote = client.files.upload(file=request.proxy_path)
+                remote_files.append(self._wait_until_active(client, remote))
+
+            if len(requests) == 1:
+                options = self._video_plan_options(
+                    prompt,
+                    remote_files[0],
+                    use_current_research=use_current_research,
+                )
+                interaction = client.interactions.create(**options)
+            else:
+                analyses: list[dict[str, object]] = []
+                for request, remote in zip(requests, remote_files, strict=True):
+                    interaction = client.interactions.create(
+                        model=self._model_name,
+                        input=[
+                            self._video_part(remote),
+                            {"type": "text", "text": _narration_video_window_prompt(request)},
+                        ],
+                        response_format={
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": _narration_video_window_schema(request),
+                        },
+                        generation_config={"thinking_level": "high"},
+                    )
+                    raw = getattr(interaction, "output_text", None)
+                    if not isinstance(raw, str) or not raw.strip():
+                        raise NarrationError("Gemini did not return complete bounded video evidence.")
+                    analysis = json.loads(raw)
+                    _validate_narration_video_window_analysis(request, analysis)
+                    analyses.append(analysis)
+                    if (usage := _provider_usage(interaction)) is not None:
+                        usages.append(usage)
+                interaction = client.interactions.create(
+                    **self._video_plan_options(
+                        prompt + "\n\n" + _narration_video_aggregation_prompt(requests, analyses),
+                        None,
+                        use_current_research=use_current_research,
+                    )
+                )
+
+            raw_text = getattr(interaction, "output_text", None)
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                raise NarrationError("Gemini did not return a usable narration script. Nothing was changed.")
+            plan = NarrationPlan.model_validate_json(raw_text)
+            _require_candidate_relative_provider_timebase(plan)
+            if (usage := _provider_usage(interaction)) is not None:
+                usages.append(usage)
+            audit, failures = self._verify_with_client(client, plan, requests, remote_files)
+            for remote in remote_files:
+                if (warning := self._delete_remote_file(client, remote)) is not None:
+                    deletion_warnings.append(warning)
+            remote_files.clear()
+            return NarrationPlanResult(
+                plan=plan,
+                usage=_sum_provider_usage(usages),
+                citations=tuple(_research_citations(interaction)),
+                research_queries=tuple(_research_queries(interaction)),
+                interaction_id=_interaction_id(interaction),
+                grounding_audit=audit,
+                grounding_failures=failures,
+                deletion_warning=" ".join(dict.fromkeys(deletion_warnings)) or None,
+            )
+        except NarrationError:
+            raise
+        except ValidationError as error:
+            logger.exception("Gemini returned invalid bounded-video structured output")
+            raise NarrationError(
+                "Gemini returned invalid bounded video evidence ("
+                + _validation_summary(error)
+                + "). Nothing was changed."
+            ) from error
+        except (ValueError, TypeError) as error:
+            logger.exception("Gemini returned unreadable bounded-video structured output")
+            raise NarrationError("Gemini returned unreadable bounded video evidence. Nothing was changed.") from error
+        except Exception as error:
+            logger.exception("Bounded-video Gemini narration planning failed")
+            raise NarrationError(_provider_failure_message(error, "create a narration draft")) from error
+        finally:
+            for remote in remote_files:
+                if (warning := self._delete_remote_file(client, remote)) is not None:
+                    deletion_warnings.append(warning)
+
+    def verify(
+        self,
+        plan: NarrationPlan,
+        video_requests: tuple[NarrationVideoWindowRequest, ...],
+    ) -> tuple[tuple[dict[str, object], ...], tuple[str, ...]]:
+        if not video_requests:
+            return (), ()
+        client = self._create_client()
+        remotes: list[object] = []
+        try:
+            for request in video_requests:
+                remotes.append(self._wait_until_active(client, client.files.upload(file=request.proxy_path)))
+            return self._verify_with_client(client, plan, video_requests, remotes)
+        finally:
+            for remote in remotes:
+                self._delete_remote_file(client, remote)
+
+    def _verify_with_client(
+        self,
+        client: object,
+        plan: NarrationPlan,
+        requests: tuple[NarrationVideoWindowRequest, ...],
+        remotes: list[object],
+    ) -> tuple[tuple[dict[str, object], ...], tuple[str, ...]]:
+        audit: list[dict[str, object]] = []
+        failures: list[str] = []
+        covered_indexes: set[int] = set()
+        speech_indexes = {
+            index for index, beat in enumerate(plan.beats)
+            if beat.kind is NarrationSegmentKind.SPEECH
+        }
+        for request, remote in zip(requests, remotes, strict=True):
+            indexes = _speech_indexes_for_video_window(plan, request)
+            if not indexes:
+                continue
+            interaction = client.interactions.create(
+                model=self._model_name,
+                input=[
+                    self._video_part(remote),
+                    {
+                        "type": "text",
+                        "text": _narration_claim_verification_prompt(plan, request, indexes),
+                    },
+                ],
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": _narration_claim_verification_schema(request, indexes),
+                },
+                generation_config={"thinking_level": "high"},
+            )
+            raw = getattr(interaction, "output_text", None)
+            if not isinstance(raw, str) or not raw.strip():
+                raise NarrationError("Gemini did not return the required direct-video claim check.")
+            verification = _VideoWindowVerification.model_validate_json(raw)
+            expected = set(indexes)
+            returned = {verdict.beat_index for verdict in verification.verdicts}
+            if (
+                verification.source_sha256 != request.source_sha256
+                or verification.version_id != request.version_id
+                or verification.window_id != request.window.id
+                or verification.window_index != request.window.index
+                or verification.window_count != request.window.count
+                or returned != expected
+            ):
+                raise NarrationError("Gemini returned a claim check for different video evidence.")
+            covered_indexes.update(returned)
+            record = verification.model_dump(mode="json")
+            audit.append(record)
+            for verdict in verification.verdicts:
+                if not verdict.supported:
+                    failures.append(
+                        f"Speech {verdict.beat_index + 1} is not visibly supported: "
+                        f"{verdict.issue or verdict.evidence}"
+                    )
+        if covered_indexes != speech_indexes:
+            raise NarrationError("The direct-video claim check did not cover every speech interval.")
+        return tuple(audit), tuple(failures)
+
+    def _video_plan_options(
+        self,
+        prompt: str,
+        remote_file: object | None,
+        *,
+        use_current_research: bool,
+    ) -> dict[str, object]:
+        inputs: list[dict[str, object]] = []
+        if remote_file is not None:
+            inputs.append(self._video_part(remote_file))
+        inputs.append({"type": "text", "text": prompt})
+        options: dict[str, object] = {
+            "model": self._model_name,
+            "input": inputs,
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": narration_plan_response_schema(require_sections=True),
+            },
+            "generation_config": {"thinking_level": "high"},
+        }
+        if use_current_research:
+            options["tools"] = [{"type": "google_search"}]
+        return options
+
+    @staticmethod
+    def _video_part(remote_file: object) -> dict[str, object]:
+        return {
+            "type": "video",
+            "uri": str(getattr(remote_file, "uri")),
+            "mime_type": str(getattr(remote_file, "mime_type")),
+            "resolution": "high",
+        }
+
+    def _wait_until_active(self, client: object, remote_file: object) -> object:
+        name = getattr(remote_file, "name", None)
+        if not isinstance(name, str) or not name:
+            raise NarrationError("Gemini did not return a valid bounded video upload.")
+        deadline = time.monotonic() + REMOTE_PROCESSING_TIMEOUT_SECONDS
+        current = remote_file
+        while True:
+            state = _remote_state_name(current)
+            if state == "ACTIVE":
+                return current
+            if state == "FAILED" or time.monotonic() >= deadline:
+                raise NarrationError("Gemini could not process the bounded narration video.")
+            time.sleep(REMOTE_POLL_SECONDS)
+            current = client.files.get(name=name)
+
+    def _delete_remote_file(self, client: object, remote_file: object) -> str | None:
+        name = getattr(remote_file, "name", None)
+        if not isinstance(name, str) or not name:
+            return "The temporary Gemini narration video could not be identified for deletion."
+        for attempt in range(2):
+            try:
+                client.files.delete(name=name)
+                return None
+            except Exception:
+                if attempt == 0:
+                    time.sleep(REMOTE_DELETE_RETRY_SECONDS)
+        return "Deletion of a temporary Gemini narration video could not be confirmed."
+
     def _create_plan_interaction(
         self,
         client: object,
@@ -359,24 +643,23 @@ class GeminiFileNarrationDirector:
         )
 
     def correct(self, previous_interaction_id: str, prompt: str) -> NarrationCorrectionResult:
-        """Ask the same active Gemini session to explain and fix one measured failure."""
+        """Ask Gemini to explain and fix one measured failure from explicit local context."""
 
-        if not previous_interaction_id:
-            raise NarrationError("Gemini's active planning session was unavailable for a correction. Nothing was rendered. Try again.")
         client = self._create_client()
+        options: dict[str, object] = {
+            "model": self._model_name,
+            "input": [{"type": "text", "text": prompt}],
+            "response_format": {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": narration_correction_response_schema(),
+            },
+            "generation_config": {"thinking_level": "high"},
+        }
+        if previous_interaction_id:
+            options["previous_interaction_id"] = previous_interaction_id
         try:
-            interaction = client.interactions.create(
-                model=self._model_name,
-                previous_interaction_id=previous_interaction_id,
-                input=[{"type": "text", "text": prompt}],
-                response_format={
-                    "type": "text",
-                    "mime_type": "application/json",
-                    "schema": narration_correction_response_schema(),
-                },
-                # Interaction settings do not carry across a continuation.
-                generation_config={"thinking_level": "high"},
-            )
+            interaction = client.interactions.create(**options)
             raw_text = getattr(interaction, "output_text", None)
             if not isinstance(raw_text, str) or not raw_text.strip():
                 raise NarrationError("Gemini did not return a usable correction. Nothing was rendered. Try again.")
@@ -467,8 +750,48 @@ class GeminiNaturalTTSClient:
             raise NarrationError("Gemini could not be prepared. Try again.") from error
 
 
-def narration_proxy_path(project_dir: Path, version_id: str) -> Path:
-    return project_dir / "editorial" / "proxies" / f"{version_id}-narration-context.mp4"
+def narration_proxy_path(
+    project_dir: Path,
+    version_id: str,
+    *,
+    window_index: int | None = None,
+    window_count: int | None = None,
+) -> Path:
+    if window_index is None and window_count is None:
+        name = f"{version_id}-narration-context.mp4"
+    elif window_index is not None and window_count is not None:
+        name = f"{version_id}-narration-window-{window_index:04d}-of-{window_count:04d}.mp4"
+    else:
+        raise NarrationError("The bounded narration video identity is invalid.")
+    return project_dir / "editorial" / "proxies" / name
+
+
+def narration_video_window_requests(
+    project_dir: Path,
+    version: RevisionVersion,
+) -> tuple[NarrationVideoWindowRequest, ...]:
+    windows = context_windows(
+        ContextSelection(
+            kind="narration",
+            source_start=version.source_start,
+            source_end=version.source_end,
+        )
+    )
+    return tuple(
+        NarrationVideoWindowRequest(
+            window=window,
+            proxy_path=narration_proxy_path(
+                project_dir,
+                version.id,
+                window_index=window.index if len(windows) > 1 else None,
+                window_count=window.count if len(windows) > 1 else None,
+            ),
+            source_sha256=version.source_sha256,
+            version_id=version.id,
+            candidate_source_start=version.source_start,
+        )
+        for window in windows
+    )
 
 
 def _provider_failure_message(error: Exception, action: str) -> str:
@@ -559,6 +882,15 @@ class NarrationService:
             brief = self._ledger.load_brief(project_id)
             manifest = ensure_source_frame_manifest(project_dir, source_path, version, runner=self._runner)
             frame_paths = [project_dir / section.source_frame_path for section in manifest.sections]
+            video_requests = narration_video_window_requests(project_dir, version)
+            for video_request in video_requests:
+                if not video_request.proxy_path.is_file() or video_request.proxy_path.stat().st_size == 0:
+                    create_context_proxy(
+                        source_path,
+                        video_request.window.as_selection(),
+                        video_request.proxy_path,
+                        runner=self._runner,
+                    )
             words = [word for segment in load_transcript(project_dir).segments for word in segment.words]
             director = self._director_factory(api_key, self._settings.gemini_director_model)
             use_current_research = request.use_current_research
@@ -570,15 +902,17 @@ class NarrationService:
                 frame_paths,
                 initial_prompt,
                 use_current_research,
+                video_requests,
             )
             draft_id = _next_draft_id(version)
             correction_path = narration_correction_record_path(project_dir, version.id, draft_id)
             correction_audit: list[dict[str, object]] = []
+            grounding_audit: list[dict[str, object]] = list(plan_result.grounding_audit)
             tts_cache: dict[tuple[str, str, str], TTSResult] = {}
             tts_budget = TTSRequestBudget()
 
             def self_correct_after_gate(error: NarrationError) -> NarrationPlanResult:
-                """Continue the same Gemini session, save its lesson, and return only a revised plan."""
+                """Send explicit local context, save the lesson, and return a revised plan."""
 
                 if len(correction_audit) >= MAX_PLAN_SELF_CORRECTIONS:
                     _write_narration_correction_record(
@@ -608,33 +942,47 @@ class NarrationService:
                     outcome="awaiting_gemini_self_correction",
                 )
                 correction = director.correct(
-                    plan_result.interaction_id or "",
-                    build_narration_correction_prompt(str(error), len(correction_audit)),
+                    "",
+                    build_narration_correction_prompt(
+                        str(error),
+                        len(correction_audit),
+                        plan_result.plan,
+                    ),
                 )
                 rejected["gemini_failure_explanation"] = correction.failure_explanation
                 rejected["reusable_prompt_instruction"] = correction.reusable_prompt_instruction
                 rejected["revised_plan"] = correction.plan.model_dump(mode="json")
+                verification, grounding_failures = director.verify(correction.plan, video_requests)
+                grounding_audit.extend(verification)
                 _write_narration_correction_record(
                     correction_path,
                     draft_id,
                     initial_prompt,
                     correction_audit,
                     outcome="revised_plan_received",
+                    grounding_audit=grounding_audit,
                 )
                 return NarrationPlanResult(
                     plan=correction.plan,
                     usage=correction.usage,
                     # The initial interaction is the only optional current-web
-                    # research turn. A correction reuses that active context,
-                    # but does not launch another web search.
+                    # research turn. Corrections receive explicit local context
+                    # and do not launch another web search.
                     citations=plan_result.citations,
                     research_queries=plan_result.research_queries,
                     deletion_warning=plan_result.deletion_warning,
                     interaction_id=correction.interaction_id,
+                    grounding_audit=verification,
+                    grounding_failures=grounding_failures,
                 )
 
             while True:
                 try:
+                    if plan_result.grounding_failures:
+                        raise NarrationError(
+                            "Direct video review rejected unsupported or mistimed narration: "
+                            + " ".join(plan_result.grounding_failures)
+                        )
                     timed_plan = _canonicalize_timed_evidence(plan_result.plan, version)
                     timed_plan = _complete_frame_section_mapping(timed_plan, manifest)
                     validate_narration_plan(project, version, brief, request, timed_plan, manifest=manifest)
@@ -657,15 +1005,19 @@ class NarrationService:
                 except NarrationPacingGateError as error:
                     plan_result = self_correct_after_gate(error)
                     continue
+                timed_plan = _reconcile_measured_speech_tails(timed_plan, version)
+                timed_plan = _complete_frame_section_mapping(timed_plan, manifest)
+                validate_narration_plan(project, version, brief, request, timed_plan, manifest=manifest)
                 break
             manifest = save_visible_actions(project_dir, manifest, timed_plan)
-            if correction_audit:
+            if correction_audit or grounding_audit:
                 _write_narration_correction_record(
                     correction_path,
                     draft_id,
                     initial_prompt,
                     correction_audit,
                     outcome="accepted_for_render",
+                    grounding_audit=grounding_audit,
                 )
             audio_path = narration_audio_path(project_dir, version.id, draft_id)
             audio_duration = write_pcm_wav(audio_path, combined_pcm)
@@ -686,7 +1038,9 @@ class NarrationService:
                     caption_path=f"editorial/subtitles/{version.id}-{draft_id}.ass",
                     frame_manifest_path=f"editorial/frame-manifests/{version.id}.json",
                     correction_record_path=(
-                        str(correction_path.relative_to(project_dir)) if correction_audit else None
+                        str(correction_path.relative_to(project_dir))
+                        if correction_audit or grounding_audit
+                        else None
                     ),
                 ),
             )
@@ -1054,6 +1408,202 @@ def _visual_aggregation_prompt(
     )
 
 
+def _narration_video_window_prompt(request: NarrationVideoWindowRequest) -> str:
+    window = request.window
+    return "\n".join(
+        [
+            "Analyze only this bounded source-video window.",
+            "Describe only directly visible actions and exact visible interface text.",
+            "Do not infer product capabilities, outcomes, financial meaning, or actions outside this window.",
+            "Return the exact identity fields and one concise visible sequence summary.",
+            f"schema_version: 1",
+            f"source_sha256: {request.source_sha256}",
+            f"version_id: {request.version_id}",
+            f"window_id: {window.id}",
+            f"window_index: {window.index}",
+            f"window_count: {window.count}",
+            f"window_source_start: {window.source_start:.6f}",
+            f"window_source_end: {window.source_end:.6f}",
+        ]
+    )
+
+
+def _narration_video_section_map(manifest: SourceFrameManifest) -> str:
+    return (
+        "Complete ordered section identity map for this candidate. Use only these exact section_ids: "
+        + json.dumps(
+            [
+                {
+                    "section_id": section.id,
+                    "candidate_start": section.candidate_start,
+                    "candidate_end": section.candidate_end,
+                }
+                for section in manifest.sections
+            ],
+            ensure_ascii=False,
+        )
+    )
+
+
+def _narration_video_window_schema(request: NarrationVideoWindowRequest) -> dict[str, object]:
+    window = request.window
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "schema_version": {"type": "integer", "enum": [1]},
+            "source_sha256": {"type": "string", "enum": [request.source_sha256]},
+            "version_id": {"type": "string", "enum": [request.version_id]},
+            "window_id": {"type": "string", "enum": [window.id]},
+            "window_index": {"type": "integer", "enum": [window.index]},
+            "window_count": {"type": "integer", "enum": [window.count]},
+            "visible_sequence_summary": {"type": "string"},
+        },
+        "required": [
+            "schema_version",
+            "source_sha256",
+            "version_id",
+            "window_id",
+            "window_index",
+            "window_count",
+            "visible_sequence_summary",
+        ],
+    }
+
+
+def _validate_narration_video_window_analysis(
+    request: NarrationVideoWindowRequest,
+    value: dict[str, object],
+) -> None:
+    window = request.window
+    if (
+        value.get("schema_version") != 1
+        or value.get("source_sha256") != request.source_sha256
+        or value.get("version_id") != request.version_id
+        or value.get("window_id") != window.id
+        or value.get("window_index") != window.index
+        or value.get("window_count") != window.count
+        or not isinstance(value.get("visible_sequence_summary"), str)
+    ):
+        raise NarrationError("Gemini returned narration evidence for a different bounded video window.")
+
+
+def _narration_video_aggregation_prompt(
+    requests: tuple[NarrationVideoWindowRequest, ...],
+    analyses: list[dict[str, object]],
+) -> str:
+    if len(requests) != len(analyses):
+        raise NarrationError("The bounded narration video evidence is incomplete.")
+    return "\n".join(
+        [
+            "Complete ordered bounded-video observations follow.",
+            "Use them only to construct a candidate plan. Do not add facts that are absent from these observations.",
+            "Every resulting speech claim will be checked again against the actual relevant video window before TTS.",
+            "Observations: "
+            + json.dumps(
+                [
+                    {
+                        "window_id": request.window.id,
+                        "source_start": request.window.source_start,
+                        "source_end": request.window.source_end,
+                        "visible_sequence_summary": analysis["visible_sequence_summary"],
+                    }
+                    for request, analysis in zip(requests, analyses, strict=True)
+                ],
+                ensure_ascii=False,
+            ),
+        ]
+    )
+
+
+def _speech_indexes_for_video_window(
+    plan: NarrationPlan,
+    request: NarrationVideoWindowRequest,
+) -> tuple[int, ...]:
+    candidate_start = request.window.source_start - request.candidate_source_start
+    candidate_end = request.window.source_end - request.candidate_source_start
+    return tuple(
+        index
+        for index, beat in enumerate(plan.beats)
+        if beat.kind is NarrationSegmentKind.SPEECH
+        and beat.source_end > candidate_start
+        and beat.source_start < candidate_end
+    )
+
+
+def _narration_claim_verification_prompt(
+    plan: NarrationPlan,
+    request: NarrationVideoWindowRequest,
+    indexes: tuple[int, ...],
+) -> str:
+    return "\n".join(
+        [
+            "Independently verify each proposed narration speech unit against this actual bounded video.",
+            "Supported means the exact factual meaning and assigned timing are directly visible in this video window or are an explicitly approved claim in the supplied text.",
+            "Reject broad product conclusions, invented outcomes, inferred button behavior, labels that are not visible, and descriptions placed before or after the corresponding visible action.",
+            "Do not approve a claim merely because it sounds plausible or matches the project topic.",
+            f"source_sha256: {request.source_sha256}",
+            f"version_id: {request.version_id}",
+            f"window_id: {request.window.id}",
+            "Speech units: "
+            + json.dumps(
+                [
+                    {
+                        "beat_index": index,
+                        "candidate_start": plan.beats[index].source_start,
+                        "candidate_end": plan.beats[index].source_end,
+                        "spoken_text": plan.beats[index].spoken_text,
+                        "visible_action": plan.beats[index].visible_action,
+                    }
+                    for index in indexes
+                ],
+                ensure_ascii=False,
+            ),
+        ]
+    )
+
+
+def _narration_claim_verification_schema(
+    request: NarrationVideoWindowRequest,
+    indexes: tuple[int, ...],
+) -> dict[str, object]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "schema_version": {"type": "integer", "enum": [1]},
+            "source_sha256": {"type": "string", "enum": [request.source_sha256]},
+            "version_id": {"type": "string", "enum": [request.version_id]},
+            "window_id": {"type": "string", "enum": [request.window.id]},
+            "window_index": {"type": "integer", "enum": [request.window.index]},
+            "window_count": {"type": "integer", "enum": [request.window.count]},
+            "verdicts": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "properties": {
+                        "beat_index": {"type": "integer", "enum": list(indexes)},
+                        "supported": {"type": "boolean"},
+                        "evidence": {"type": "string"},
+                        "issue": {"type": "string"},
+                    },
+                    "required": ["beat_index", "supported", "evidence", "issue"],
+                },
+            },
+        },
+        "required": [
+            "schema_version",
+            "source_sha256",
+            "version_id",
+            "window_id",
+            "window_index",
+            "window_count",
+            "verdicts",
+        ],
+    }
+
+
 def _sum_provider_usage(usages: list[ProviderUsage]) -> ProviderUsage | None:
     if not usages:
         return None
@@ -1090,7 +1640,7 @@ def build_narration_prompt(
     ]
     return "\n".join(
         [
-            "You are a meticulous short-video creative director. Analyze only the ordered uploaded source screenshots and supplied local brief. The images are a compact sequence from one bounded short, not unrelated examples.",
+            "You are a meticulous video creative director. Analyze only the ordered uploaded source evidence and supplied local brief. The evidence is one bounded candidate sequence, not unrelated examples.",
             "Return only JSON matching the response schema. Do not include analysis, hidden reasoning, markdown, code, a transcript, or extra text.",
             "Read the ordered frame manifest before writing. Build an end-to-end edit for the user's stated outcome that follows the visible action in order: open on what first appears, move with each labeled section, and close on the final visible state. Do not describe an action before its source frame/time or keep speaking after the visible sequence has ended.",
             "Write one natural narration that makes this exact clip understandable to its stated audience. Open quickly, explain only visible/source-supported value, and end with the supplied CTA only when it is supported by the brief.",
@@ -1430,20 +1980,25 @@ def narration_correction_response_schema() -> dict[str, object]:
     }
 
 
-def build_narration_correction_prompt(local_gate_failure: str, correction_number: int) -> str:
-    """Continue an existing interaction without resending the images or prior plan."""
+def build_narration_correction_prompt(
+    local_gate_failure: str,
+    correction_number: int,
+    rejected_plan: NarrationPlan,
+) -> str:
+    """Build a self-contained correction request from durable local state."""
 
     return "\n".join(
         [
-            "This is a self-correction turn in the same short-video planning session.",
-            "Your immediately preceding JSON plan did not pass a deterministic local gate. The original screenshots, brief, prompt, and your prior plan are already active conversation context.",
+            "This is a stateless correction of a narration plan that did not pass a deterministic local gate.",
             "Local gate failure: " + local_gate_failure,
             f"This is correction {correction_number} of {MAX_PLAN_SELF_CORRECTIONS}. Do not repeat the failed choice.",
+            "Rejected structured plan:",
+            rejected_plan.model_dump_json(),
             "Return only JSON matching the correction schema. Do not reveal chain-of-thought or hidden reasoning.",
-            "failure_explanation must be a concise, concrete explanation of why your prior plan caused this exact failure; name the relevant beat, timing, wording, or evidence choice.",
+            "failure_explanation must be a concise, concrete explanation of why the rejected plan caused this exact failure; name the relevant beat, timing, wording, or evidence choice.",
             "reusable_prompt_instruction must be one clear upfront instruction that would have prevented this failure on the first plan and can improve future plans.",
-            "plan must be a complete replacement plan, not a patch. It must keep only source-supported claims, cover the visible sequence end to end, obey every original timing/caption constraint, and materially correct the local gate failure.",
-            "Do not invoke web research in this correction. Use the evidence already in the active session.",
+            "plan must be a complete replacement plan, not a patch. Preserve unaffected plan choices and section mappings, remove unsupported claims, obey the exact local failure, and keep the same source-relative timebase.",
+            "Do not invoke web research and do not assume access to an earlier provider interaction.",
         ]
     )
 
@@ -1455,6 +2010,7 @@ def _write_narration_correction_record(
     attempts: list[dict[str, object]],
     *,
     outcome: str,
+    grounding_audit: list[dict[str, object]] | None = None,
 ) -> None:
     """Persist the useful learning loop, never provider IDs or private model thought."""
 
@@ -1466,6 +2022,7 @@ def _write_narration_correction_record(
             "created_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "initial_prompt": initial_prompt,
             "attempts": attempts,
+            "grounding_audit": grounding_audit or [],
             "outcome": outcome,
             "privacy_note": (
                 "This record contains the local prompt, structured plans, local gate findings, and Gemini's concise "
@@ -1683,6 +2240,75 @@ def _validate_actual_audio_flow(version: RevisionVersion, beats: list[NarrationB
                 "The returned narration exceeds its semantic speech interval. Nothing was rendered. Try again.",
                 measurements,
             )
+
+
+def _reconcile_measured_speech_tails(
+    plan: NarrationPlan,
+    version: RevisionVersion,
+) -> NarrationPlan:
+    """Represent every measured post-speech tail as explicit visible quiet."""
+
+    beats = list(plan.beats)
+    # Work backward so inserted quiet intervals do not change indexes that
+    # still need to be reconciled.
+    for index in range(len(beats) - 1, -1, -1):
+        beat = beats[index]
+        if beat.kind is not NarrationSegmentKind.SPEECH:
+            continue
+        scheduled_end = beat.scheduled_end_seconds
+        if scheduled_end is None:
+            raise NarrationPacingGateError("Measured narration timing is unavailable.")
+        measured_end = version.source_start + scheduled_end
+        if measured_end > beat.source_end + 0.01:
+            raise NarrationPacingGateError("Measured narration timing is outside its planned visual interval.")
+        if measured_end >= beat.source_end - 0.001:
+            continue
+        beats[index] = beat.model_copy(update={"source_end": measured_end})
+        if index + 1 < len(beats) and beats[index + 1].kind is NarrationSegmentKind.INTENTIONAL_SILENCE:
+            following = beats[index + 1]
+            beats[index + 1] = following.model_copy(
+                update={
+                    "source_start": measured_end,
+                    "scheduled_start_seconds": scheduled_end,
+                }
+            )
+            continue
+        beats.insert(
+            index + 1,
+            beat.model_copy(
+                update={
+                    "source_start": measured_end,
+                    "kind": NarrationSegmentKind.INTENTIONAL_SILENCE,
+                    "spoken_text": "",
+                    "silence_reason": (
+                        "The measured narration has finished; keep the remaining visible source action unobscured."
+                    ),
+                    "caption_text": "",
+                    "emphasized_text": "",
+                    "caption_mode": CaptionMode.NONE,
+                    "actual_audio_duration_seconds": None,
+                    "pcm_duration_seconds": None,
+                    "audible_start_seconds": None,
+                    "audible_end_seconds": None,
+                    "scheduled_start_seconds": scheduled_end,
+                    "scheduled_end_seconds": round(
+                        beat.source_end - version.source_start,
+                        6,
+                    ),
+                    "alignment_status": NarrationAlignmentStatus.NOT_ATTEMPTED,
+                }
+            ),
+        )
+    evidence = [
+        RevisionEvidence(
+            kind=RevisionEvidenceKind.VISUAL,
+            start=beat.source_start,
+            end=beat.source_end,
+            supports=RevisionEvidenceSupport.NARRATION,
+        )
+        for beat in beats
+    ]
+    return plan.model_copy(update={"beats": beats, "evidence": evidence})
 
 
 def _compose_timed_pcm(version: RevisionVersion, beats: list[NarrationBeat], results: list[TTSResult]) -> bytes:

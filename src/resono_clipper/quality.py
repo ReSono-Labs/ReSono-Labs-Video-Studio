@@ -368,7 +368,7 @@ def build_quality_prompt(
     ]
     return "\n".join(
         [
-            "You are an exacting purpose-built short-video visual quality reviewer.",
+            "You are an exacting purpose-built video quality reviewer.",
             "You will receive one rendered screenshot for each ordered source section. Assess only what is visible in those images and the supplied local timing facts. You did not hear audio; do not claim to judge vocal tone or music.",
             "Return only JSON matching the schema. Do not include private reasoning, markdown, code, raw tools, filesystem paths, generated-image ideas, publishing advice, or unsupported claims.",
             "Grade A only if there is no blocking defect and every rubric score is 4 or 5. A still means ready for human review, not automatic export.",

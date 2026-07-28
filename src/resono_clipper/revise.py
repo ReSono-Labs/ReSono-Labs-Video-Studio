@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import json
@@ -141,13 +142,19 @@ class _EditorialWindowAnalysis(BaseModel):
 class GeminiEditorialClient(Protocol):
     """Small remote test seam; Gemini sees ordered videos and returns strict JSON."""
 
-    def analyze(self, proxy_path: Path, prompt: str) -> EditorialPlanResult:
+    def analyze(
+        self,
+        proxy_path: Path,
+        prompt: str,
+        response_schema: dict[str, object],
+    ) -> EditorialPlanResult:
         """Analyze one bounded proxy and delete its remote file."""
 
     def analyze_windowed(
         self,
         requests: list[EditorialContextWindowRequest],
         prompt: str,
+        response_schema: dict[str, object],
     ) -> EditorialPlanResult:
         """Analyze each bounded video independently, then aggregate locally."""
 
@@ -169,7 +176,12 @@ class GeminiFileEditorialClient:
         self._sleeper = sleeper
         self._clock = clock
 
-    def analyze(self, proxy_path: Path, prompt: str) -> EditorialPlanResult:
+    def analyze(
+        self,
+        proxy_path: Path,
+        prompt: str,
+        response_schema: dict[str, object],
+    ) -> EditorialPlanResult:
         client = self._create_client()
         if not isinstance(proxy_path, Path):
             raise EditorialResolutionError("The bounded editorial context is unavailable. Nothing was changed.")
@@ -198,7 +210,7 @@ class GeminiFileEditorialClient:
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
-                    "schema": GeminiEditorialResponse.model_json_schema(),
+                    "schema": response_schema,
                 },
             )
             raw_text = getattr(interaction, "output_text", None)
@@ -235,6 +247,7 @@ class GeminiFileEditorialClient:
         self,
         requests: list[EditorialContextWindowRequest],
         prompt: str,
+        response_schema: dict[str, object],
     ) -> EditorialPlanResult:
         if not requests:
             raise EditorialResolutionError("The bounded editorial context is unavailable. Nothing was changed.")
@@ -261,7 +274,7 @@ class GeminiFileEditorialClient:
                         response_format={
                             "type": "text",
                             "mime_type": "application/json",
-                            "schema": _EditorialWindowAnalysis.model_json_schema(),
+                            "schema": _editorial_window_response_schema(request),
                         },
                     )
                     raw_text = getattr(interaction, "output_text", None)
@@ -290,7 +303,7 @@ class GeminiFileEditorialClient:
                 response_format={
                     "type": "text",
                     "mime_type": "application/json",
-                    "schema": GeminiEditorialResponse.model_json_schema(),
+                    "schema": response_schema,
                 },
             )
             raw_text = getattr(interaction, "output_text", None)
@@ -666,8 +679,9 @@ class EditorialRevisionService:
                 words,
                 include_transcript=len(proxy_paths) == 1,
             )
+            response_schema = editorial_response_schema(project, version, context)
             if len(proxy_paths) == 1:
-                response = client.analyze(proxy_paths[0], prompt)
+                response = client.analyze(proxy_paths[0], prompt, response_schema)
             else:
                 requests = []
                 for window, proxy_path in zip(windows, proxy_paths, strict=True):
@@ -684,7 +698,7 @@ class EditorialRevisionService:
                             transcript_compacted=compacted,
                         )
                     )
-                response = client.analyze_windowed(requests, prompt)
+                response = client.analyze_windowed(requests, prompt, response_schema)
             plan = validate_editorial_response(project, version, notes, context, brief, words, response.response)
             next_version = _next_version(project, history, version, notes, plan, context, response.usage)
             if plan.action is EditorialAction.ADJUST_CONTIGUOUS_RANGE:
@@ -906,7 +920,7 @@ def build_editorial_prompt(
         transcript_lines = []
     return "\n".join(
         [
-            "You are the editorial analyst for one purpose-built short-video revision.",
+            "You are the editorial analyst for one purpose-built video revision.",
             "Analyze only the uploaded bounded video window or ordered video windows. Return only JSON that matches the supplied schema.",
             "When multiple windows are uploaded, they overlap deliberately and their ordered union is the complete context. Treat repeated overlap as the same source evidence, preserve order, and do not omit a later window.",
             "You cannot edit files, run commands, generate voice, music, B-roll, captions that were not spoken, effects, transitions, posts, or publishing instructions.",
@@ -951,6 +965,57 @@ def build_editorial_prompt(
             *transcript_lines,
         ]
     )
+
+
+def editorial_response_schema(
+    project: ProjectState,
+    version: RevisionVersion,
+    context: ContextSelection,
+) -> dict[str, object]:
+    """Bind provider output identity to the exact local revision under review."""
+
+    return _schema_with_exact_fields(
+        GeminiEditorialResponse.model_json_schema(),
+        {
+            "source_sha256": project.source.sha256,
+            "candidate_id": version.id.split("-v", maxsplit=1)[0],
+            "version_id": version.id,
+            "context_start": context.source_start,
+            "context_end": context.source_end,
+        },
+    )
+
+
+def _editorial_window_response_schema(
+    request: EditorialContextWindowRequest,
+) -> dict[str, object]:
+    window = request.window
+    return _schema_with_exact_fields(
+        _EditorialWindowAnalysis.model_json_schema(),
+        {
+            "source_sha256": request.source_sha256,
+            "version_id": request.version_id,
+            "window_id": window.id,
+            "window_index": window.index,
+            "window_count": window.count,
+        },
+    )
+
+
+def _schema_with_exact_fields(
+    schema: dict[str, object],
+    exact_fields: dict[str, object],
+) -> dict[str, object]:
+    bound = deepcopy(schema)
+    properties = bound.get("properties")
+    if not isinstance(properties, dict):
+        raise EditorialResolutionError("The local editorial response contract is unavailable.")
+    for field, value in exact_fields.items():
+        field_schema = properties.get(field)
+        if not isinstance(field_schema, dict):
+            raise EditorialResolutionError("The local editorial response contract is incomplete.")
+        field_schema["enum"] = [value]
+    return bound
 
 
 def _bounded_editorial_transcript_lines(

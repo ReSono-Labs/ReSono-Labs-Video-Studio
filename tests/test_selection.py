@@ -182,7 +182,7 @@ def test_selection_prompt_contains_current_request_and_timestamped_words() -> No
 def test_selection_prompt_blank_request_is_destination_agnostic() -> None:
     prompt = build_selection_prompt(_transcript(), "")
 
-    assert "Find the strongest self-contained moments for a clear, useful short video." in prompt
+    assert "Find the strongest self-contained moments for a clear, useful video." in prompt
     assert "social clips" not in prompt.lower()
 
 

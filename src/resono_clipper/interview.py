@@ -394,7 +394,7 @@ def _build_prompt(
         research_context += "\nPublic URL(s) explicitly supplied for inspection: " + ", ".join(supplied_urls)
     return f"""
 You are a top-tier but practical video strategist helping both complete beginners and experienced agencies.
-You are the planning guide inside a local short-video application. The user has ALREADY uploaded the source
+You are the planning guide inside a local video-production application. The user has ALREADY uploaded the source
 video shown in the application context below. After planning, this application—not the user—will parse the
 uploaded source with local speech analysis and Gemini multimodal clip selection, then render reviewable drafts.
 Do not ask whether footage or screen recordings exist. Do not imply that this planning turn watched the source.

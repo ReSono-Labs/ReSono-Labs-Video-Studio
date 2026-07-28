@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 from pydantic import ValidationError
 
-from resono_clipper.editorial import EditorialLedgerService
+from resono_clipper.editorial import ContextWindow, EditorialLedgerService
 from resono_clipper.frame_manifest import manifest_windows
 from resono_clipper.models import (
     CandidateDecision,
@@ -45,12 +45,14 @@ from resono_clipper.narration import (
     NarrationCorrectionResult,
     NarrationPlanResult,
     NarrationService,
+    NarrationVideoWindowRequest,
     TTSRequestBudget,
     TTSResult,
     _canonicalize_timed_evidence,
     _bounded_narration_transcript_lines,
     _provider_failure_message,
     _recover_timed_tts,
+    _reconcile_measured_speech_tails,
     _synthesize_timed_beats,
     _write_narration_correction_record,
     narration_plan_response_schema,
@@ -225,7 +227,14 @@ def test_narration_service_creates_versioned_audio_preview_and_approved_output(s
     captured: dict[str, object] = {}
 
     class FakeDirector:
-        def plan(self, manifest: SourceFrameManifest, frame_paths: list[Path], prompt: str, use_current_research: bool) -> NarrationPlanResult:
+        def plan(
+            self,
+            manifest: SourceFrameManifest,
+            frame_paths: list[Path],
+            prompt: str,
+            use_current_research: bool,
+            _video_requests=(),
+        ) -> NarrationPlanResult:
             captured["manifest"] = manifest
             captured["frames"] = frame_paths
             captured["prompt"] = prompt
@@ -241,12 +250,15 @@ def test_narration_service_creates_versioned_audio_preview_and_approved_output(s
                 beats.append(beat.model_copy(update={"section_ids": section_ids, "visible_action": "Visible workflow step"}))
             return NarrationPlanResult(plan=plan.model_copy(update={"beats": beats}))
 
+        def verify(self, _plan, _video_requests):
+            return (), ()
+
     class FakeTTS:
         def synthesize(self, script: str, delivery_instruction: str, voice: NarrationVoice) -> TTSResult:
             captured.setdefault("scripts", []).append(script)
             captured.setdefault("deliveries", []).append(delivery_instruction)
             captured["voice"] = voice
-            seconds = (9.2, 9.2, 9.2, 9.5)[len(captured["scripts"]) - 1]
+            seconds = 10.0
             return TTSResult(pcm=(array("h", [100]) * int(24_000 * seconds)).tobytes())
 
     class FakeRenderer:
@@ -336,7 +348,7 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
         return plan.model_copy(update={"beats": beats})
 
     class CorrectingDirector:
-        def plan(self, manifest, _frame_paths, _prompt, _use_current_research):
+        def plan(self, manifest, _frame_paths, _prompt, _use_current_research, _video_requests=()):
             initial = _plan()
             first = initial.beats[0].model_copy(update={"spoken_text": initial.beats[0].spoken_text + " now"})
             invalid = initial.model_copy(update={"beats": [first, *initial.beats[1:]]})
@@ -353,9 +365,12 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
                 interaction_id="second-turn",
             )
 
+        def verify(self, _plan, _video_requests):
+            return (), ()
+
     class NaturalTTS:
         def synthesize(self, _script, _delivery, _voice):
-            return TTSResult(pcm=(array("h", [100]) * int(24_000 * 9.2)).tobytes())
+            return TTSResult(pcm=(array("h", [100]) * int(24_000 * 10.0)).tobytes())
 
     class FakeRenderer:
         def render(self, _source, _candidate, _framing, _subtitles, output, _log, **_kwargs):
@@ -398,8 +413,9 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
     history = ledger.load_history(project_id, "clip-01")
 
     assert completed.status is ProjectStatus.REVIEW and completed.error is None
-    assert captured["previous_interaction_id"] == "first-turn"
+    assert captured["previous_interaction_id"] == ""
     assert "Local gate failure:" in captured["correction_prompt"]
+    assert "Rejected structured plan:" in captured["correction_prompt"]
     assert history is not None
     draft = history.versions[-1].narration_drafts[-1]
     assert draft.artifacts.correction_record_path is not None
@@ -1032,7 +1048,7 @@ def test_gemini_director_pages_complete_long_manifest_before_local_aggregation(t
     assert all(len(call["input"]) - 1 <= 8 for call in calls[:-1])
 
 
-def test_gemini_director_continues_the_same_interaction_for_a_self_correction() -> None:
+def test_gemini_director_can_self_correct_without_remote_interaction_state() -> None:
     captured: dict[str, object] = {}
 
     class FakeInteractions:
@@ -1052,15 +1068,243 @@ def test_gemini_director_continues_the_same_interaction_for_a_self_correction() 
         client_factory=lambda **_kwargs: client,
     )
 
-    result = director.correct("first-turn", "The local gate rejected your first beat. Correct it.")
+    result = director.correct("", "The local gate rejected your first beat. Correct it.")
 
     options = captured["options"]
-    assert options["previous_interaction_id"] == "first-turn"
+    assert "previous_interaction_id" not in options
     assert options["input"] == [{"type": "text", "text": "The local gate rejected your first beat. Correct it."}]
     assert options["generation_config"] == {"thinking_level": "high"}
     assert result.interaction_id == "second-turn"
     assert "spoken-word range" in result.failure_explanation
     assert result.plan.script == _plan().script
+
+
+def test_gemini_director_plans_and_verifies_against_the_actual_bounded_video(tmp_path: Path) -> None:
+    proxy = tmp_path / "bounded.mp4"
+    proxy.write_bytes(b"video")
+    deleted: list[str] = []
+    calls: list[dict[str, object]] = []
+    request = NarrationVideoWindowRequest(
+        window=ContextWindow(
+            id="context-window-0001-of-0001",
+            index=1,
+            count=1,
+            kind="narration",
+            source_start=10,
+            source_end=50,
+        ),
+        proxy_path=proxy,
+        source_sha256="a" * 64,
+        version_id="clip-01-v1",
+        candidate_source_start=10,
+    )
+
+    class Files:
+        def upload(self, *, file):
+            assert file == proxy
+            return SimpleNamespace(
+                name="files/bounded",
+                uri="gemini://bounded",
+                mime_type="video/mp4",
+                state="ACTIVE",
+            )
+
+        def delete(self, *, name):
+            deleted.append(name)
+
+    class Interactions:
+        def create(self, **options):
+            calls.append(options)
+            if len(calls) == 1:
+                return SimpleNamespace(
+                    id="plan-turn",
+                    output_text=_candidate_relative_plan().model_dump_json(),
+                    usage_metadata=None,
+                    steps=[],
+                )
+            indexes = [
+                index
+                for index, beat in enumerate(_candidate_relative_plan().beats)
+                if beat.kind is NarrationSegmentKind.SPEECH
+            ]
+            payload = {
+                "schema_version": 1,
+                "source_sha256": "a" * 64,
+                "version_id": "clip-01-v1",
+                "window_id": request.window.id,
+                "window_index": 1,
+                "window_count": 1,
+                "verdicts": [
+                    {
+                        "beat_index": index,
+                        "supported": True,
+                        "evidence": "The proposed action and timing are directly visible.",
+                        "issue": "",
+                    }
+                    for index in indexes
+                ],
+            }
+            return SimpleNamespace(output_text=json.dumps(payload), usage_metadata=None)
+
+    director = GeminiFileNarrationDirector(
+        "test-key",
+        "gemini-director-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(files=Files(), interactions=Interactions()),
+    )
+    result = director.plan(
+        SourceFrameManifest(
+            version_id="clip-01-v1",
+            source_sha256="a" * 64,
+            source_start=10,
+            source_end=50,
+            sections=[
+                SourceFrameSection(
+                    id="section-01",
+                    source_start=10,
+                    source_end=50,
+                    candidate_start=0,
+                    candidate_end=40,
+                    sample_source_time=10.5,
+                    source_frame_path="editorial/frames/clip-01-v1/source-section-01.jpg",
+                    selection_reason=FrameSectionReason.OPENING,
+                )
+            ],
+        ),
+        [],
+        "Plan only directly visible facts.",
+        False,
+        (request,),
+    )
+
+    assert result.grounding_failures == ()
+    assert len(result.grounding_audit) == 1
+    assert [[part["type"] for part in call["input"]] for call in calls] == [
+        ["video", "text"],
+        ["video", "text"],
+    ]
+    assert calls[0]["input"][0]["resolution"] == "high"
+    assert "Do not approve a claim merely because it sounds plausible" in calls[1]["input"][1]["text"]
+    assert deleted == ["files/bounded"]
+
+
+def test_measured_speech_tail_becomes_the_following_explicit_silence() -> None:
+    version = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=2,
+        source_end=12,
+        decision_summary="Measured schedule fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    speech = NarrationBeat(
+        source_start=2,
+        source_end=8,
+        kind=NarrationSegmentKind.SPEECH,
+        spoken_text="A directly visible action.",
+        silence_reason="",
+        caption_text="A directly visible action",
+        emphasized_text="visible",
+        placement=CaptionPlacement.BOTTOM,
+        scheduled_start_seconds=0,
+        scheduled_end_seconds=4,
+    )
+    silence = NarrationBeat(
+        source_start=8,
+        source_end=12,
+        kind=NarrationSegmentKind.INTENTIONAL_SILENCE,
+        spoken_text="",
+        silence_reason="The visible result needs quiet inspection.",
+        caption_text="",
+        emphasized_text="",
+        placement=CaptionPlacement.BOTTOM,
+        caption_mode=CaptionMode.NONE,
+        scheduled_start_seconds=6,
+        scheduled_end_seconds=10,
+    )
+    plan = NarrationPlan(
+        schema_version=3,
+        timebase=NarrationTimebase.SOURCE_ABSOLUTE,
+        script=speech.spoken_text,
+        delivery_instruction="Use a clear and natural delivery.",
+        voice=NarrationVoice.KORE,
+        rationale="The speech and explicit quiet follow the visible evidence.",
+        evidence=[
+            RevisionEvidence(
+                kind=RevisionEvidenceKind.VISUAL,
+                start=2,
+                end=8,
+                supports=RevisionEvidenceSupport.NARRATION,
+            )
+        ],
+        beats=[speech, silence],
+    )
+
+    reconciled = _reconcile_measured_speech_tails(plan, version)
+
+    assert reconciled.beats[0].source_end == 6
+    assert reconciled.beats[1].source_start == 6
+    assert reconciled.beats[1].scheduled_start_seconds == 4
+    assert [(item.start, item.end) for item in reconciled.evidence] == [(2, 6), (6, 12)]
+
+
+def test_measured_speech_tail_creates_explicit_visible_quiet() -> None:
+    version = RevisionVersion(
+        id="clip-01-v1",
+        source_sha256="a" * 64,
+        source_start=2,
+        source_end=12,
+        decision_summary="Measured-tail fixture.",
+        artifacts=RevisionArtifacts(preview_path="previews/clip-01.mp4"),
+    )
+    speech = NarrationBeat(
+        source_start=2,
+        source_end=12,
+        kind=NarrationSegmentKind.SPEECH,
+        spoken_text="A directly visible action.",
+        silence_reason="",
+        caption_text="A directly visible action",
+        emphasized_text="visible",
+        placement=CaptionPlacement.BOTTOM,
+        scheduled_start_seconds=0,
+        scheduled_end_seconds=4,
+        actual_audio_duration_seconds=4,
+        pcm_duration_seconds=4,
+        audible_start_seconds=0,
+        audible_end_seconds=4,
+        section_ids=["section-01"],
+        visible_action="A source-supported action remains visible.",
+    )
+    plan = NarrationPlan(
+        schema_version=3,
+        timebase=NarrationTimebase.SOURCE_ABSOLUTE,
+        script=speech.spoken_text,
+        delivery_instruction="Use a clear and natural delivery.",
+        voice=NarrationVoice.KORE,
+        rationale="The spoken line explains the visible action.",
+        evidence=[
+            RevisionEvidence(
+                kind=RevisionEvidenceKind.VISUAL,
+                start=2,
+                end=12,
+                supports=RevisionEvidenceSupport.NARRATION,
+            )
+        ],
+        beats=[speech],
+    )
+
+    reconciled = _reconcile_measured_speech_tails(plan, version)
+
+    assert [(beat.kind, beat.source_start, beat.source_end) for beat in reconciled.beats] == [
+        (NarrationSegmentKind.SPEECH, 2, 6),
+        (NarrationSegmentKind.INTENTIONAL_SILENCE, 6, 12),
+    ]
+    quiet = reconciled.beats[1]
+    assert quiet.scheduled_start_seconds == 4
+    assert quiet.scheduled_end_seconds == 10
+    assert quiet.section_ids == ["section-01"]
+    assert quiet.visible_action == "A source-supported action remains visible."
+    assert quiet.caption_mode is CaptionMode.NONE
+    assert [(item.start, item.end) for item in reconciled.evidence] == [(2, 6), (6, 12)]
 
 
 def test_candidate_relative_timebase_maps_nonzero_source_without_numeric_guessing() -> None:

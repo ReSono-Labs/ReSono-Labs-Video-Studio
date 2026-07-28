@@ -412,15 +412,15 @@ Approved plan identity: `DAIP-001-v0.2`.
 
 Approved build-contract identity: `DABC-001-v0.2`.
 
-Implementation candidate commit: Pending final freeze after DA-G.
+Implementation candidate commit: `3264e350986880caa778709e8d7fc59b553a4538`.
 
-Automated evidence: 146 deterministic tests passed through DA-G; Python compilation, JavaScript syntax, diff whitespace, dependency/config/launcher diff, secret/private-key scan, and machine-path scan passed.
+Automated evidence: 150 deterministic tests pass after refreshed DA-H corrections; JavaScript syntax, diff whitespace, dependency/config/launcher diff, secret/private-key scan, and machine-path scan pass.
 
-Real external evidence: Pending.
+Real external evidence: The original owner-authorized 65.28-second run exposed uncovered measured speech tails. The refreshed authorized run now renders one continuous Gemini-voiced, captioned preview with six measured speech intervals and six explicit caption-free quiet tails whose ordered union covers the complete candidate. Direct-video verification accepted all six contemporaneous claims, ffprobe reports 65.284 seconds with H.264/AAC streams, and the source hash remains unchanged. See `DA-H-RG-001` and `DA-H Refreshed Live Acceptance` in `PROGRESS.md`.
 
-Residual blockers: Phase DA-H real evidence and owner quality review remain pending. The owner authorized the live run on 2026-07-28.
+Residual blockers: no internal schedule/grounding blocker remains. Owner visual/audio quality review and the separate full-resolution approval remain pending. Provider quality/availability and unavailable exact generated-word alignment remain disclosed limitations.
 
-Final build acceptance: Pending.
+Final build acceptance: **INTERNAL GATES PASS; OWNER REVIEW PENDING — do not merge or export full resolution without owner direction.**
 
 ## 14. Mandatory Phase 03 Build Prompt
 

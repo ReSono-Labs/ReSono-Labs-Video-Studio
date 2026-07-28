@@ -2,7 +2,150 @@
 
 ## 2026-07-28 — Duration-agnostic Gemini correction planning candidate
 
-Status: Owner approved `GB-DA-001-v0.2`, `DAIP-001-v0.2`, and `DABC-001-v0.2`; Phase A governing-document propagation is in progress. Runtime implementation remains gated by the build-entry record.
+Status: DA-A through DA-G pass deterministic gates. The refreshed owner-authorized DA-H run produced a reviewable 65.28-second voice/text preview with complete measured speech/explicit-silence coverage. Internal acceptance passes; owner visual/audio review and explicit approval remain pending. The feature candidate is not merged.
+
+### DA-H Refreshed Live Acceptance — 2026-07-28
+
+Owner authority: diagnose and correct the system defects, perform live Gemini tests, preserve rollback, and keep behavior dependent on each user's saved direction rather than this acceptance video's content or duration.
+
+Corrections completed:
+
+- Replaced narration planning from image-window summaries/text-only aggregation with direct bounded video evidence. A candidate no longer than one provider window is planned directly from that video; longer candidates use complete ordered video windows and direct claim verification against the relevant video windows.
+- Added strict source hash, version, window, range, section, and beat identities to every direct-video response and verifier response. Local validation remains independent.
+- Stopped treating Gemini-authored visible-action summaries as proof. Every speech claim must pass a second direct-video verdict with a timed visible-evidence description; broad, inferred, unsupported, or mistimed claims fail before TTS.
+- Made self-correction independent of provider chat memory or temporary remote files. A correction receives the complete rejected structured plan and exact local failure from durable local state, then the corrected plan is reverified against freshly uploaded bounded video.
+- Corrected measured post-speech tails deterministically. Exact PCM duration ends the speech/caption interval; the remainder of that already verified visible interval becomes an explicit caption-free silence record. Adjacent planned silence is expanded when present. A second full validation proves the final timeline remains ordered, contiguous, source-contained, and completely mapped to visual sections.
+- Added an artifact-aware `Create revised narrated draft` action. Narration/text feedback can now create a new narration draft through the existing bounded narration path while preserving the older draft; the existing generic visual-revision path remains separate.
+- Replaced active estate-specific example placeholders and active AI `short-video` role labels with content-neutral video-production language. `ReSono Labs Video Studio` remains the approved company/product brand. No estate, inventory, accepting-video duration, output count, or acceptance-run timestamp is hard-coded into the workflow.
+
+Refreshed live evidence:
+
+- Project/candidate/version: `ce29f1808c94` / `clip-01` / immutable `clip-01-v2`.
+- Preserved source range and hash: `0.000–65.278345` seconds; SHA-256 `e9acbfb6d89a808ea7a49002f8ff0e9619e5fe79afa0301c0ee8ba9ce14d8685` before and after.
+- User direction: full continuous source, `Kore`, clear/confident, no research, visible contemporaneous actions only, no part/episode label, no unsupported product/financial/outcome claims, and short exact captions only while audible.
+- The first refreshed attempt passed direct-video factual verification but failed the exact-caption gate. The historical continuation path then failed because its temporary Gemini file had already been deleted. Stateless correction fixed that defect.
+- The next attempt passed direct-video planning and verification but exposed the local implicit-tail rejection after TTS. No preview was published. Deterministic explicit-tail reconciliation fixed that system defect.
+- The final live run used one bounded `0.000–65.278345` video request because this candidate fits inside the retained 120-second per-request window. Gemini returned six variable speech intervals. The second direct-video review accepted all six with exact visible evidence spanning opening research/navigation, report layout/options, field toggles, item preview, document pages, and the closing report summary.
+- Six exact measured PCM intervals became six speech intervals plus six explicit measured quiet tails. Their ordered union covers `0.000–65.278` with no overlap or uncovered interval. Captions end inside the measured speech intervals and do not persist through the quiet tails.
+- Accepted review artifact: `work/ce29f1808c94/editorial/narration/clip-01-v2-narration-2.mp4`.
+- Media validation: 65.284 seconds; 540×960 H.264 video; 65.279-second AAC audio; byte-range GET returns `206 Partial Content` and `video/mp4`.
+- Saved audit: `work/ce29f1808c94/editorial/narration-corrections/clip-01-v2-narration-2.json`, outcome `accepted_for_render`, with six supported direct-video verdicts and no correction attempt in the accepted run.
+- Independent frame inspection confirmed the opening pricing-research screen, reports/export navigation, report options and toggles, item preview, ordered document-preview pages, and closing summary. The prior unsupported “financial summaries” narration is absent.
+- Generated-word alignment was unavailable. The accepted artifact truthfully uses six phrase captions timed inside measured audio rather than invented word timestamps.
+- The previous narration draft and failed-run records remain preserved. No full-resolution export was created.
+
+Verification:
+
+- `./.venv/bin/pytest tests/test_narration.py -q` — 27 passed after explicit-tail and stateless-correction coverage.
+- `./.venv/bin/pytest -q` — 150 passed; one existing FastAPI/Starlette test-client deprecation warning.
+- `node --check src/resono_clipper/static/app.js` — passed.
+- `git diff --check` — passed.
+- Active runtime scan found no universal 20–60, approximately 40-second, fixed-beat, estate, or inventory behavior in selection/revision/narration/UI paths. The approved 1,800-second source-input maximum and bounded provider/work-unit safety controls remain.
+
+Current limitations:
+
+- Source intake remains deliberately limited to positive-duration videos no longer than 30 minutes under the approved product scope. Output selection has no universal duration target inside that source.
+- Provider requests remain bounded per work unit: 120-second overlapping video-context windows, bounded image windows, speech units no longer than 30 seconds, and finite correction/retry limits. Longer outputs scale by adding ordered validated work units.
+- Exact generated-word timing is not guaranteed by Gemini TTS. When local generated-speech alignment cannot be validated, captions are phrase-timed from measured audio.
+- Gemini availability, quota, latency, visual-reading errors, and long-form voice-quality drift remain external risks. Direct-video verification reduces unsupported/mistimed claims but cannot mathematically guarantee human editorial quality.
+- The application processes one job at a time. Full-resolution export remains a separate owner approval.
+
+Context recheck:
+
+- [x] Rechecked `GROUNDING-BASELINE.md`, `SCOPE.md`, the active duration-agnostic phases and all earlier phase records, `EDITORIAL_PHASE_TWO.md`, and the acceptance contract.
+- [x] Confirmed this correction changes only already-required grounding, correction, measured scheduling, narration-revision routing, and agnostic active wording.
+- [x] Confirmed no dependency, provider, model, process, page, database, queue, publishing path, arbitrary editor timeline, or source mutation was added.
+- [x] Confirmed local/remote `main` rollback remains `b627770`; the working branch remains `duration-agnostic-gemini-plan`.
+
+Result: internal DA-H acceptance passes. The review preview is ready for owner inspection. Merge and full-resolution export remain unperformed pending owner direction.
+
+### DA-H Revised-Draft Routing and Contract Evidence — 2026-07-28
+
+Owner action: after saving two revision notes, the owner explicitly authorized diagnosing the failed request, correcting the system defect, and triggering the revision.
+
+System defects and corrections:
+
+- `DA-H-RG-F02` — **High, corrected and regression-tested.** The editorial provider schema accepted any syntactically valid source hash, candidate ID, version ID, and context range, while local validation later rejected mismatches under one vague “different local clip” message. The provider schema is now bound to the exact local identities and context, with the independent local validator retained.
+- `DA-H-RG-F03` — **High, workflow defect, still open.** The generic `Resolve issues` route is intentionally limited to boundaries, one overlay, captions from source speech, and source-audio policy. It cannot revise an already generated Gemini narration. The owner’s narration/text-sync notes were nevertheless submitted through that route; it produced a truthful `needs_user_clarification` version rather than a revised video. The live recovery used the existing narration route and passed the owner’s instructions explicitly. A future UI/routing correction must prevent narration-draft feedback from appearing to be actionable through the incompatible generic route.
+- The first failed browser request made no provider call because the server had been started without loading `GEMINI_API_KEY`. The notes remained saved. The server was restarted with the existing local environment file parsed without logging or persisting the secret.
+
+Live revised-draft evidence:
+
+- The generic retry created immutable `clip-01-v2` with `needs_user_clarification`; it did not alter the source or create a video and is preserved as workflow evidence.
+- The owner-authorized narration revision then ran against the unchanged full `0.000–65.278345` second `clip-01-v2` range with the `Kore` voice, no research, no music, and explicit direction to omit every part number, summarize the complete workflow in the opening sentence, narrate only contemporaneous visible actions, and use short synchronized spoken phrases.
+- The initial narration plan failed the local measured-PCM gate because an 8.2-second generated segment exceeded its 6.0-second visual interval. The bounded correction loop returned a shorter complete replacement plan; the local renderer then completed.
+- The review artifact is `work/ce29f1808c94/editorial/narration/clip-01-v2-narration-1.mp4`: 65.284 seconds, 540×960 H.264 plus AAC audio. Its script and seven new caption events contain no `Part 1`/`Part one`.
+- Generated-word alignment was unavailable. The system truthfully rendered seven measured phrase captions rather than fabricated word-by-word timing.
+- The final semantic plan contains seven speech intervals and seven explicit intentional-silence intervals. However, measured audio ends before several declared speech-interval ends; the persisted schedule still contains uncovered tails before the explicit silence begins. Therefore `DA-H-RG-F01` remains open even though this artifact is available for owner review.
+- `tests/test_revise.py` — **13 passed** after the exact-identity schema correction.
+- Full suite — **147 passed**, with one existing Starlette test-client deprecation warning.
+
+Acceptance result: the revised review video exists and may be inspected, but DA-H remains `BLOCKED/REOPEN`. Phrase timing is truthful but not word-exact, generic note routing remains misleading for narration feedback, and measured schedule reconciliation still requires a deterministic correction and a refreshed acceptance gate before merge.
+
+### Phase DA-H Real Acceptance and Review-Gate Record — 2026-07-28
+
+Review identity: `DA-H-RG-001`
+
+Review perspective: internal self-review, separate from owner acceptance.
+
+Frozen review contract:
+
+- Original owner request: remove universal output timeframes, retain Gemini voice quality, keep this saved approximately 65-second project as one continuous output, preserve rollback, and do not force the same output count or boundaries on other projects.
+- Grounding and build authority: `GB-DA-001-v0.2`, `DAIP-001-v0.2`, `DABC-001-v0.2`, the saved one-continuous-output request, and the owner’s explicit authorization for one live run.
+- Candidate identity: commit `3264e350986880caa778709e8d7fc59b553a4538` on `duration-agnostic-gemini-plan`; rollback commit `b627770bdc79a62f73c2884be4cbacae7b122db4` remains on local and remote `main`.
+- Required outcome: one source-contained continuous candidate around 65 seconds, complete bounded visual evidence, candidate-relative semantic narration, measured Gemini PCM, honest captions, one complete preview, no source/prior-artifact mutation, and no full-resolution export before owner review.
+- Failure criteria: rejection or truncation at 60 seconds, forced four-beat narration, lost later visual evidence, fabricated word timing, any scheduled interval without audible narration or explicit justified silence, source/prior-artifact mutation, alternate voice provider, or an unreviewed full-resolution export.
+
+Live execution evidence:
+
+- [x] The live Gemini selection returned exactly one candidate covering `0.000–65.278345` seconds. These endpoints were returned by Gemini and source-contained validation; local code did not force them.
+- [x] The persisted frame manifest contains ten ordered sections from opening through closing. The director handled them as two bounded visual windows plus one text-only aggregation rather than truncating the later source.
+- [x] Gemini returned five variable semantic speech intervals, not four fixed beats. Five Gemini TTS requests produced five measured PCM segments using the allow-listed `Kore` voice. No alternate provider, music, voice clone, research call, or generated visual was used.
+- [x] The exact candidate-length WAV is 65.278375 seconds. The rendered review preview is 65.284 seconds, 540×960 H.264 with AAC audio, and contains five burned-in phrase captions.
+- [x] The source has an audio stream but no usable source speech. Generated-word alignment was therefore unavailable; the renderer truthfully used measured phrase intervals instead of fabricated word timestamps.
+- [x] Gemini/provider token usage was not returned by this API response, so `script_usage`, `tts_usage`, and `tts_usages` remain null/empty rather than estimated.
+- [x] The acceptance source hash equals the preserved failed-run source hash. The failed project’s source, earlier preview, project state, interview, correction record, and revision ledger remain present and unchanged. No full-resolution output was created.
+- [x] The run remained healthy for approximately six minutes and completed; neither a 40-second product rule nor the former fixed whole-job deadline stopped it.
+
+Blocking finding:
+
+- `DA-H-RG-F01` — **High, implementation defect, `BLOCKED/REOPEN`.** The semantic intervals cover the candidate on paper, but the measured scheduled narration ends before the next speech interval begins. The saved schedule contains uncovered narration gaps at `9.120–12.000` (2.880s), `19.600–25.000` (5.400s), `40.000–42.000` (2.000s), `50.320–54.000` (3.680s), and `61.800–65.278` (3.478s). None is stored as an `intentional_silence` interval with a visible reason. This violates `GB-DA-001-v0.2` observable success item 7, `DABC-001-v0.2` Sections 4.6 and 5, and the Phase DA-E/DA-H no-uncovered-gap acceptance rule. The preserved source bed means the mixed preview is not necessarily acoustically silent, but that does not make the synthetic narration schedule truthful.
+
+Material Decision Gate trace:
+
+- Meaning: the baseline independently defines an unplanned gap as an uncovered interval caused by scheduling and requires intentional silence to be explicit and visually justified.
+- Authority: owner-approved `OC-03`, `GB-DA-001-v0.2`, and `DABC-001-v0.2`; the rendered artifact and persisted measurements are verification evidence, not the source of the rule.
+- Function: prevent the old arbitrary 1.25-second gate from being replaced by hidden, unlabeled narration holes.
+- Alternative rejected: treating every speech slot’s unused tail as implicitly acceptable would make test/plan coverage authorize its own premise and would contradict the explicit-silence contract.
+- Classification: correcting scheduled-coverage validation is already-required behavior, not new design. Any policy that silently infers a visual reason or changes the accepted meaning of intentional silence requires owner authorization.
+
+Acceptance separation:
+
+- Objective media validation: passed.
+- Continuous-duration/external execution validation: passed for this 65.28-second case.
+- Semantic schedule validation: failed.
+- Preview availability: passed; the artifact is retained for owner inspection.
+- Full-resolution export: not run, correctly pending owner review.
+- Owner quality acceptance: pending and cannot cure the schedule defect by itself.
+- Final build acceptance: `BLOCKED/REOPEN`.
+
+Current limitations established by the live run:
+
+- Source intake remains deliberately limited to positive-duration videos no longer than 30 minutes.
+- Provider work remains bounded per unit: at most 30 seconds per speech segment, eight manifest sections per visual request, 120 seconds per editorial video window, one initial TTS request per speech segment, and two plan-correction turns per explicit action. These limits scale by adding ordered work units; they do not cap final output duration.
+- A version currently allows at most eight saved narration drafts.
+- Gemini generated-audio word alignment is best-effort. When exact local validation is unavailable, captions are phrase-timed, not word-perfect.
+- Provider latency, quota, availability, and quality drift on outputs longer than a few minutes remain external constraints; the app cannot remove them.
+- Exact provider usage cannot be displayed when the Gemini response omits usage metadata.
+- One operation runs at a time, and full-resolution export remains a separate human-approved action.
+
+Rollback/readiness:
+
+- The feature commit is not merged. Local and remote `main` remain at `b627770`.
+- The live preview and sanitized failure evidence remain in ignored runtime storage; code rollback must not delete them.
+- A correction requires a refreshed frozen candidate, deterministic regression coverage, and a newly authorized live rerun because the approved single external run has been consumed.
+
+Review result: **BLOCKED/REOPEN.** Do not call the product duration-agnostic or merge the feature candidate until scheduled audio coverage is truthful and a refreshed real run passes owner review.
 
 Owner direction:
 

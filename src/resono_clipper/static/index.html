@@ -45,7 +45,7 @@
               <p id="file-name" class="field-help">No file selected yet.</p>
               <label class="field" for="description">
                 <span>What should this video help you achieve? <em>Optional</em></span>
-                <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="Example: Show estate-sale businesses how quickly they can catalog items."></textarea>
+                <textarea id="description" name="description" rows="3" maxlength="1000" placeholder="Example: Turn this complete walkthrough into a clear instructional video."></textarea>
               </label>
               <button id="prepare-button" class="button-primary" type="submit">Prepare this video</button>
             </form>
@@ -173,7 +173,7 @@
                 <form id="creative-direction-form" class="form-stack">
                   <label class="field" for="creative-audience">
                     <span>Who is this for?</span>
-                    <input id="creative-audience" maxlength="500" placeholder="Example: estate-sale business owners">
+                    <input id="creative-audience" maxlength="500" placeholder="Example: first-time users learning this workflow">
                   </label>
                   <div class="direction-choice-grid">
                     <label class="direction-choice"><input id="enable-narration" type="checkbox" checked><span><strong>Add narration</strong><small>Let Gemini write a natural voice that follows the screen.</small></span></label>
@@ -247,6 +247,11 @@
                     <button id="save-phase-two-request" class="button-secondary" type="submit">Save this change</button>
                   </form>
                   <div id="phase-two-notes" class="saved-requests"></div>
+                  <section id="narration-revision-panel" class="visual-only-action hidden">
+                    <h3>Create a revised narrated draft</h3>
+                    <p id="narration-revision-disclosure" class="field-help">Save a precise change first. This creates a new narration draft from fresh bounded video evidence and preserves the current draft.</p>
+                    <button id="generate-revised-narration" class="button-secondary" type="button" disabled>Create revised narrated draft</button>
+                  </section>
                   <section id="resolution-panel" class="visual-only-action">
                     <h3>Create a revised visual draft</h3>
                     <p id="resolution-disclosure" class="field-help">Save a precise change first. This route does not create new AI narration.</p>

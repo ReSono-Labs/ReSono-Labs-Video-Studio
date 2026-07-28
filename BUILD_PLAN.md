@@ -724,10 +724,10 @@ Exit checks:
 
 #### Phase DA-H — Owner-authorized real acceptance
 
-- [ ] After deterministic gates pass, obtain authorization for the one real approximately 65-second Gemini director/TTS run.
-- [ ] Inspect the saved plan, bounded requests, measured audio, alignment result, explicit silence, captions, preview media facts, and source/artifact preservation.
+- [x] After deterministic gates pass, obtain authorization for the one real approximately 65-second Gemini director/TTS run.
+- [x] Inspect the saved plan, bounded requests, measured audio, alignment result, explicit silence, captions, preview media facts, and source/artifact preservation.
 - [ ] Require human review before any versioned full-resolution export.
-- [ ] Record result, actual provider usage when returned, limitations, final context recheck, and rollback readiness in `PROGRESS.md`.
+- [x] Record the original blocking result, stateless-correction and measured-tail fixes, refreshed passing live evidence, remaining limitations, and rollback readiness in `PROGRESS.md`. Owner review remains pending.
 
 Exit checks:
 
@@ -773,7 +773,7 @@ Goal: identify the product consistently as `ReSono Labs Video Studio` and remove
 Subtasks:
 
 - [ ] Keep `ReSono Labs` as the company brand and use `Video Studio` as the product label in the browser, application metadata, and current public documentation.
-- [ ] Replace active social-video defaults in Gemini selection, editorial, narration, and quality-review instructions with agnostic purpose-built short-video language.
+- [x] Replace active social-video/short-video defaults in Gemini selection, interview, editorial, narration, and quality-review instructions with agnostic purpose-built video language.
 - [ ] Preserve social video as one supported user-selected outcome rather than a default or product identity.
 - [ ] Leave the existing `resono_clipper` Python package path and truthful historical progress records unchanged; a package migration is unrelated to this label correction.
 - [ ] Run the full automated suite and current public-release scans without staging, committing, or publishing.

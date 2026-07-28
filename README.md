@@ -30,6 +30,7 @@ The first transcription may download the configured faster-whisper model. Gemini
 ## Documentation
 
 - [Install and use the application](docs/INSTALL_AND_USE.md)
+- [Review release changes](CHANGELOG.md)
 - [Configure Gemini models, voices, and TTS](docs/GEMINI_AND_TTS.md)
 - [Build on the project with a coding model](docs/DEVELOPING_WITH_A_CODING_MODEL.md)
 - [Understand the architecture and safety boundaries](TECHNICAL_SPEC.md)
@@ -63,6 +64,26 @@ GEMINI_API_KEY=replace-with-your-gemini-api-key
 `.env` is ignored by Git. Never put a real key in `.env.example`, source code, documentation, screenshots, or logs.
 
 To stop the application, press `Ctrl+C` in the terminal that is running it.
+
+## Update an existing installation
+
+If the application was installed with `git clone`, stop the running server and update the existing checkout:
+
+```bash
+git status --short
+git pull --ff-only origin main
+./run.sh
+```
+
+`git pull` downloads only Git changes, not another complete copy of the repository. `run.sh` reuses `.venv/` and installs the pinned requirements each time, so an updated dependency list is applied automatically.
+
+The ignored `.env`, `work/`, `outputs/`, and `.venv/` paths are not replaced by `git pull`. Existing API configuration, local projects, sources, previews, and exports remain in place. Back up `work/` and `outputs/` separately when they matter; Git does not version them.
+
+If `git status --short` shows local source-code or documentation changes, commit or safely preserve those changes before pulling. Do not force-reset a modified installation merely to update it.
+
+Users who installed from a downloaded ZIP do not have Git history or incremental updates. They must download and extract the new ZIP, then copy their private `.env`, `work/`, and `outputs/` directories into the new folder while the server is stopped. Using `git clone` is recommended for future updates.
+
+See the [changelog](CHANGELOG.md) for the behavior included in each update.
 
 The default video-capable model is `gemini-3.6-flash`. To change models for one server run:
 
@@ -159,9 +180,9 @@ When transcription is ready, analysis advances through the same action:
 
 The application no longer asks Gemini for “up to six.” It retains every strong non-duplicative candidate returned by the validated analysis. There is still no requirement to fill a quota: one, many, or zero can be correct for a source.
 
-### Known duration limitation
+### Duration behavior and safety boundaries
 
-The correction branch has removed the known deterministic output-duration bindings:
+The current release removes the known deterministic output-duration bindings:
 
 - selection, local boundary review, and editorial revision now accept any finite positive contiguous interval inside the source;
 - long transcript evidence is deterministically sampled across the complete source rather than copied without a bound;
@@ -171,7 +192,7 @@ The correction branch has removed the known deterministic output-duration bindin
 
 Source intake has no minimum duration and accepts valid videos up to 30 minutes. Bounded provider requests, per-unit timeouts, retry limits, and the 30-minute source ceiling remain safety controls; none is a universal final-output duration rule.
 
-The owner approved the coordinated correction in `GROUNDING-BASELINE.md` (`GB-DA-001-v0.2`). Its target is any positive contiguous output interval inside the source, variable source-evidenced semantic narration segments, explicit intentional silence, candidate-relative timing, bounded ordered visual/context windows, and per-work-unit safety timeouts. Gemini remains the only synthetic voice. The deterministic compatibility gate passes; the implementation remains a candidate until the owner-authorized real approximately 65-second acceptance run passes.
+The owner approved the coordinated correction in `GROUNDING-BASELINE.md` (`GB-DA-001-v0.2`). Its target is any positive contiguous output interval inside the source, variable source-evidenced semantic narration segments, explicit intentional silence, candidate-relative timing, bounded ordered visual/context windows, and per-work-unit safety timeouts. Gemini remains the only synthetic voice. Deterministic validation and the real continuous 65.28-second acceptance run pass; subjective human approval and full-resolution export remain separate actions.
 
 ### 5. Select source moments
 
@@ -198,7 +219,7 @@ The shared direction applies to all selected source moments:
 - whether on-screen text is used; and
 - in Advanced mode, narration emphasis, text treatment, voice, delivery, optional current research, and an individual source-moment override.
 
-There is no separate `Save direction` button. `Create N video drafts` saves the direction locally first, skips moments that already have drafts, writes the queue into `project.json`, opens `Review & export`, and processes the queue inside the existing one-operation backend. Gemini sees only labeled screenshots from each bounded selected source moment for this planning pass—not the entire source video. TTS and FFmpeg rendering remain sequential.
+There is no separate `Save direction` button. `Create N video drafts` saves the direction locally first, skips moments that already have drafts, writes the queue into `project.json`, opens `Review & export`, and processes the queue inside the existing one-operation backend. Gemini receives bounded direct-video evidence covering the selected source moment. Longer moments use complete ordered windows rather than one unbounded request. TTS and FFmpeg rendering remain sequential.
 
 The browser is not the queue. Closing or refreshing the page does not cancel or lose the running server-side batch. If the server itself stops, the saved queue is marked retryable. Draft setup creates only the moments that still lack drafts.
 
@@ -222,10 +243,11 @@ A generated-draft detail contains the exact narration script, voice, duration, a
 - mark the current clip or original-source moment;
 - describe a bounded change;
 - save it locally;
-- generate a visual-only revision; and
+- create a revised narrated draft when the feedback concerns narration or generated text;
+- generate a separate visual-only revision for supported source-range, overlay, caption, or source-audio changes; and
 - approve that version separately.
 
-This is not a free-form timeline. Gemini returns strict plans; local validators and FFmpeg are the only execution path.
+Opening `Request changes` or saving a note does not call Gemini. A provider call occurs only when the user explicitly creates the selected revision type. Every prior draft remains available. This is not a free-form timeline: Gemini returns strict plans; local validators and FFmpeg are the only execution path.
 
 Important local files:
 
@@ -277,7 +299,7 @@ These are decision aids, not guaranteed formulas for views or virality. Source f
 - The server binds only to `127.0.0.1`.
 - Sources, transcripts, projects, drafts, and outputs remain local except for explicitly disclosed Gemini calls.
 - Clip selection uploads a reduced temporary analysis copy.
-- Draft planning uploads labeled screenshots from one bounded clip, not the full source.
+- Narrated-draft planning uploads bounded video evidence for the selected clip; long clips use ordered windows. Visual quality review uploads representative rendered screenshots.
 - Current web research runs only when explicitly enabled.
 - Built-in voice choices are allow-listed. Assisted uses the recommended default; Advanced may choose a listed voice and delivery. There is no voice upload, imitation, or cloning.
 - The runtime makes one initial TTS request per validated semantic speech segment, reuses unchanged exact Gemini PCM during correction, and scales the disclosed work allowance without turning it into a final-output duration cap.
@@ -294,7 +316,7 @@ node --check src/resono_clipper/static/app.js
 ./.venv/bin/pytest -q
 ```
 
-Acceptance still requires a real-source Gemini chain and human review; fake clients validate deterministic behavior but do not prove real selection quality.
+The deterministic suite and a real continuous 65.28-second Gemini narration chain pass. Human review is still required for subjective quality and before full-resolution export; fake clients and structural media checks cannot replace that decision.
 
 ## Repository contents and licensing
 
