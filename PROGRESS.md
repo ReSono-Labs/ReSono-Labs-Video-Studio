@@ -1,5 +1,98 @@
 # Progress
 
+## 2026-07-27 — Zero-length Whisper timestamp correction and public update
+
+Status: Complete locally — implementation, real-project validation, context recheck, and public-repository audit passed; user-authorized commit/push is the remaining delivery action.
+
+User report: `Local transcription returned invalid word timestamps. Retry the transcription.`
+
+Diagnosis:
+
+- The newest project source is a valid 30.733-second MOV with a 30.728-second audio stream.
+- Its retained local PCM WAV is valid and 30.742 seconds long.
+- A replay with the cached local `small.en` Faster Whisper model produced one nonblank two-character word at exactly `14.96–14.96`, followed by another valid word at `14.96–15.12`.
+- Every other returned segment and word interval was valid. The source-duration-minimum correction did not cause this failure.
+- The adapter currently constructs each strict `TranscriptWord` independently, so it rejects the zero-length word before it can use the adjacent valid interval to repair the boundary.
+
+Exact Phase 2 subtask: deterministically split the following valid word interval between an observed exact zero-length word and that following word, preserving both tokens and strict monotonic ordering. Missing, negative, reversed, blank, or irreparable timings must still fail.
+
+The user also explicitly requested that the README disclose the current hard duration contracts and that the reviewed changes be committed and pushed to the existing GitHub repository. The public README will state that source selection/editorial revision currently enforce 20–60 seconds and timed narration currently requires exactly four 9–11-second beats, producing an approximately 40-second treatment.
+
+Documents updated before implementation: `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `ACCEPTANCE.md`, and this record. This is a Phase 2 correctness fix plus truthful release documentation; it adds no dependency, service, provider action, media upload, new duration policy, or new product capability.
+
+Implemented and validated:
+
+- [x] Added a narrow adapter repair for an exact zero-length word. When it shares the following valid word's start, their positive interval is split at its midpoint; when the following word begins later, that later start becomes the zero-length word's end.
+- [x] Both words and their text remain present. Strict Pydantic validation still rejects reversed, missing, negative, blank, non-monotonic, and irreparable timing.
+- [x] Added direct regression tests reproducing `14.96–14.96` followed by `14.96–15.12`, and proving a reversed `1.8–1.2` word still fails.
+- [x] Retried only the retained real project's local transcription service. It made no Gemini call.
+- [x] The real retry completed `ready` with 10 segments, 64 words, and zero nonpositive word intervals; its source hash remains unchanged and its temporary WAV was removed after success.
+- [x] Added a prominent README `Known duration limitation` section stating that selection and editorial revision enforce 20–60 seconds and timed narration requires exactly four 9–11-second beats, biasing those drafts toward approximately 40 seconds.
+- [x] `./.venv/bin/pytest -vv -x` — **94 passed** in 6.48 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- [x] Python compilation and JavaScript syntax validation passed.
+- [x] `git diff --check` passed; the change set contains only the intake correction, transcription repair, regression tests, and their governing/public documentation.
+- [x] `.env`, `work/`, and `outputs/` remain ignored and absent from the tracked tree.
+- [x] Credential-pattern and private-development-identifier scans of the prospective tracked update found no match.
+
+### Zero-Length Timestamp Correction Context Recheck
+
+- [x] Reread `SCOPE.md` after implementation and confirmed that local word-timestamp transcription remains mandatory, while source intake accepts any positive duration up to 30 minutes.
+- [x] Rechecked Phases 0–2, the source-minimum correction, and the zero-length timestamp correction in `BUILD_PLAN.md`.
+- [x] Rechecked the Phase 0–2 completion evidence and context records in this file. Project isolation, atomic persistence, source preservation, strict transcript validation, and the mandatory Gemini workflow remain unchanged.
+- [x] Confirmed the repair applies only when an exact zero-length word has a deterministic adjacent positive interval. Missing, negative, reversed, blank, non-monotonic, and irreparable timings still fail.
+- [x] Confirmed the fix adds no dependency, service, provider call, screen, setting, renderer behavior, queue, database, framework, or publishing capability.
+- [x] Confirmed the README describes the current implementation truthfully: source intake has no minimum, while candidate selection and editorial revision still enforce 20–60 seconds and the four 9–11-second narration beats bias narrated drafts toward approximately 40 seconds.
+- [x] Re-ran the complete automated, syntax, Git-diff, exclusion, credential, and private-identifier checks before staging.
+
+Result: The real Faster Whisper edge case now produces a valid, strictly ordered local transcript without weakening rejection of genuinely invalid timestamps. The repository update is limited to the approved fixes and truthful duration documentation.
+
+## 2026-07-27 — Source-video minimum removal
+
+Status: Complete — implemented, validated, and running locally.
+
+User approval: “change the 1-30 minute block. why is there a minimum? there shouldnt be”.
+
+Old scope: Intake required every source video to be at least 60 seconds and described support as `1–30 minutes`.
+
+New scope: Any readable MP4, MOV, or MKV with a positive duration may enter the existing workflow, up to the unchanged 30-minute maximum. The interface must say `up to 30 minutes` and must not imply a lower bound.
+
+Reason: The one-minute floor is not technically required and unnecessarily prevents already-short source videos from using the same local workflow.
+
+Exact in-scope subtask: the user-approved Phase 1 source-minimum correction in `BUILD_PLAN.md`. It changes only source eligibility, intake copy, documentation, and validation tests. It adds no dependency, service, screen, setting, AI action, render behavior, or external integration.
+
+Duration-agnosticity audit finding: the current backend separately enforces 20–60-second selected excerpts, 20–60-second editorial revisions, and exactly four 9–11-second narration beats. Those rules materially bias generated drafts toward roughly 40 seconds. The user correctly identified that the product is not yet duration-agnostic end to end. This intake correction will not silently rewrite those cross-phase contracts; they require one consistent, explicitly approved selection/revision/narration policy and corresponding validators/tests.
+
+Documents updated before runtime changes: `SCOPE.md`, `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `ACCEPTANCE.md`, and this record.
+
+Implemented:
+
+- [x] Removed the 60-second lower bound from `media.py`.
+- [x] Retained strict rejection for nonpositive duration and the existing 1,800-second maximum.
+- [x] Replaced the live `one to thirty minutes` block with `up to thirty minutes`.
+- [x] Updated the public installation guide and current document review statement.
+- [x] Replaced the old 59.9-second rejection test with a valid 0.25-second intake test.
+- [x] Added explicit rejection coverage for `0`, `-0.1`, and `1800.1` seconds.
+
+Validation:
+
+- `./.venv/bin/pytest -q tests/test_media.py` — **8 passed**.
+- `./.venv/bin/python -m compileall -q src tests` — passed.
+- `node --check src/resono_clipper/static/app.js` — passed.
+- `./.venv/bin/pytest -vv -x` — **92 passed**; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- An earlier quiet full-suite invocation produced no progress output and was interrupted after several minutes; the immediately repeated verbose suite completed all 92 tests in 5.57 seconds.
+- Restarted the idle local Video Studio instance on `http://127.0.0.1:8766`; `GET /` returns HTTP 200 and serves the new `up to thirty minutes` copy.
+
+### Source-Minimum Removal Context Recheck
+
+- [x] Reread `SCOPE.md` after implementation and confirmed that any positive-duration supported source is now eligible while the 30-minute maximum remains unchanged.
+- [x] Rechecked Phases 0–1 and the source-minimum correction in `BUILD_PLAN.md`; the work changes only the already-existing intake validator, intake copy, public documentation, and intake tests.
+- [x] Rechecked the Phase 0/1 completion evidence and later source-preservation records in this file. Project isolation, atomic JSON, source hashing, visual-only support, and the mandatory AI workflow remain unchanged.
+- [x] Compared the implementation with the goal, in-scope list, explicit non-goals, and simplicity constraints. It adds no dependency, process, service, framework, database, queue, setting, screen, provider action, media treatment, or publishing path.
+- [x] Confirmed selection and editorial behavior were not silently changed: the current 20–60-second excerpt validators and fixed four-beat narration contract remain present and are explicitly reported as the next duration-agnosticity decision.
+- [x] Re-ran focused intake, syntax, and complete automated checks; all 92 tests pass.
+
+Result: Source intake no longer has an arbitrary one-minute floor. Any valid positive-duration video up to 30 minutes can create a project, while the still-fixed output-duration contracts remain honestly identified for a separate product correction.
+
 ## 2026-07-27 — Public README application snapshot
 
 Status: Captured and validated for the public README.

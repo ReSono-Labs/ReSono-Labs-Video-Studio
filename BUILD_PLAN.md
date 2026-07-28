@@ -90,6 +90,24 @@ Mandatory phase gate:
 - [ ] Reread all prior completion/context notes in `PROGRESS.md`
 - [ ] Record a no-drift Context Recheck
 
+### User-Approved Source-Minimum Removal — 2026-07-27
+
+The user explicitly removed the one-minute source-video minimum. Phase 1 intake must accept any readable supported video with a positive duration and retain the existing 30-minute maximum.
+
+Subtasks:
+
+- [x] Remove the 60-second lower bound from local media validation while still rejecting nonpositive duration and sources longer than 30 minutes.
+- [x] Replace the `1–30 minute` intake message with truthful `up to 30 minutes` language.
+- [x] Replace the former short-source rejection test with acceptance coverage for a valid source under one minute, plus explicit nonpositive and over-30-minute rejection coverage.
+- [x] Update current public setup documentation without changing selection, editorial revision, narration, rendering, dependencies, or project artifacts.
+
+Exit checks:
+
+- A readable supported source under one minute creates a valid project.
+- A nonpositive-duration source and a source over 30 minutes fail clearly.
+- Existing intake and complete automated tests pass.
+- The remaining 20–60-second excerpt and fixed four-beat narration contracts are reported honestly as a separate duration-agnosticity correction, not silently changed by this intake fix.
+
 ## Phase 2 — Local Transcription
 
 Goal: produce a reliable local word-timestamp transcript when speech exists, or an explicit visual-only state when it does not, and resume safely.
@@ -122,6 +140,19 @@ Mandatory phase gate:
 - [ ] Reread Phases 0–2
 - [ ] Reread all prior completion/context notes in `PROGRESS.md`
 - [ ] Record a no-drift Context Recheck
+
+### Phase 2 Zero-Length Whisper Timestamp Correction — 2026-07-27
+
+The user explicitly authorized fixing a real local transcription failure after Faster Whisper returned one nonblank word with `start == end` at the same instant as the following word began.
+
+Subtasks:
+
+- [x] Repair only an exact zero-length word when an adjacent valid word interval provides a deterministic boundary.
+- [x] Preserve every word and strict monotonic ordering; continue rejecting missing, negative, reversed, blank, or irreparable timings.
+- [x] Add adapter-level regression coverage for the observed zero-length case and for a genuinely invalid reversed timestamp.
+- [x] Retry the retained real project transcription and verify the persisted word timeline.
+- [x] Document the current fixed 20–60-second excerpt and four-beat/~40-second narration limitations plainly in the public README.
+- [x] Run the complete validation and public-repository safety checks before the user-authorized commit and push.
 
 ## Phase 3 — AI Selection and Exact Boundaries
 

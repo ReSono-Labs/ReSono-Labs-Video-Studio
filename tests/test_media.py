@@ -55,10 +55,10 @@ def test_intake_accepts_video_without_audio_as_a_visual_only_source(tmp_path: Pa
     assert (tmp_path / "source.mov").read_bytes() == b"fixture"
 
 
-def test_intake_rejects_out_of_range_duration(tmp_path: Path) -> None:
+def test_intake_accepts_positive_duration_under_one_minute(tmp_path: Path) -> None:
     def short_runner(*_args, **_kwargs) -> subprocess.CompletedProcess[str]:
         payload = {
-            "format": {"duration": "59.9"},
+            "format": {"duration": "0.25"},
             "streams": [
                 {"codec_type": "video", "width": 1280, "height": 720, "avg_frame_rate": "30/1"},
                 {"codec_type": "audio"},
@@ -66,8 +66,28 @@ def test_intake_rejects_out_of_range_duration(tmp_path: Path) -> None:
         }
         return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
 
-    with pytest.raises(MediaIntakeError, match="between 1 minute and 30 minutes"):
-        intake_video(io.BytesIO(b"fixture"), "sample.mkv", tmp_path, 1024, runner=short_runner)
+    source = intake_video(io.BytesIO(b"fixture"), "sample.mkv", tmp_path, 1024, runner=short_runner)
+
+    assert source.duration_seconds == 0.25
+    assert (tmp_path / "source.mkv").read_bytes() == b"fixture"
+
+
+@pytest.mark.parametrize("duration", ["0", "-0.1", "1800.1"])
+def test_intake_rejects_nonpositive_or_over_maximum_duration(tmp_path: Path, duration: str) -> None:
+    def out_of_range_runner(*_args, **_kwargs) -> subprocess.CompletedProcess[str]:
+        payload = {
+            "format": {"duration": duration},
+            "streams": [
+                {"codec_type": "video", "width": 1280, "height": 720, "avg_frame_rate": "30/1"},
+                {"codec_type": "audio"},
+            ],
+        }
+        return subprocess.CompletedProcess([], 0, stdout=json.dumps(payload), stderr="")
+
+    with pytest.raises(MediaIntakeError, match="greater than 0 seconds and no more than 30 minutes"):
+        intake_video(io.BytesIO(b"fixture"), "sample.mkv", tmp_path, 1024, runner=out_of_range_runner)
+
+    assert not (tmp_path / "source.mkv").exists()
 
 
 def test_intake_rejects_unreadable_media(tmp_path: Path) -> None:

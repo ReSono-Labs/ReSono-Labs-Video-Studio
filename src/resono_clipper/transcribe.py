@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from math import isclose
 from pathlib import Path
 from typing import Callable, Protocol
 
@@ -103,14 +104,7 @@ class FasterWhisperTranscriber:
             raise TranscriptionError("Local transcription did not return word timestamps. Retry the transcription.")
 
         try:
-            words = [
-                TranscriptWord(
-                    text=str(getattr(raw_word, "word")),
-                    start=float(getattr(raw_word, "start")),
-                    end=float(getattr(raw_word, "end")),
-                )
-                for raw_word in raw_words
-            ]
+            words = _normalize_words(list(raw_words))
             return TranscriptSegment(
                 start=float(getattr(raw_segment, "start")),
                 end=float(getattr(raw_segment, "end")),
@@ -119,6 +113,49 @@ class FasterWhisperTranscriber:
             )
         except (TypeError, ValueError, ValidationError) as error:
             raise TranscriptionError("Local transcription returned invalid word timestamps. Retry the transcription.") from error
+
+
+def _normalize_words(raw_words: list[object]) -> list[TranscriptWord]:
+    """Preserve Whisper words while repairing its narrow zero-length boundary defect."""
+
+    parsed = [
+        {
+            "text": str(getattr(raw_word, "word")),
+            "start": float(getattr(raw_word, "start")),
+            "end": float(getattr(raw_word, "end")),
+        }
+        for raw_word in raw_words
+    ]
+
+    for index, word in enumerate(parsed):
+        start = float(word["start"])
+        end = float(word["end"])
+        if not isclose(start, end, abs_tol=1e-6):
+            continue
+        if index + 1 >= len(parsed):
+            raise ValueError("final word has no positive timestamp interval")
+
+        following = parsed[index + 1]
+        following_start = float(following["start"])
+        following_end = float(following["end"])
+        if following_start < start or following_end <= start:
+            raise ValueError("zero-length word has no repairable following interval")
+
+        if isclose(following_start, start, abs_tol=1e-6):
+            boundary = start + ((following_end - start) / 2)
+            word["end"] = boundary
+            following["start"] = boundary
+        else:
+            word["end"] = following_start
+
+    return [
+        TranscriptWord(
+            text=str(word["text"]),
+            start=float(word["start"]),
+            end=float(word["end"]),
+        )
+        for word in parsed
+    ]
 
 
 def transcript_path(project_dir: Path) -> Path:

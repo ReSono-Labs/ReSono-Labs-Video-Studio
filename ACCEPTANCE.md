@@ -113,7 +113,8 @@ Implementation may use fake Gemini candidates to build and test later determinis
 - Unreadable file
 - File with no video stream
 - File with no audio stream completes as a valid visual-only project
-- Source shorter than one minute
+- Valid positive-duration source shorter than one minute is accepted
+- Nonpositive source duration is rejected
 - Source longer than 30 minutes
 - Source hash unchanged
 - ffprobe timeout/failure
@@ -121,6 +122,7 @@ Implementation may use fake Gemini candidates to build and test later determinis
 ### Transcription
 
 - Monotonic words accepted
+- An exact zero-length Whisper word sharing the following valid word's start is repaired deterministically without dropping either word
 - Out-of-order or out-of-bounds words rejected
 - Completed transcript skipped on retry
 - No-audio and no-usable-speech sources persist an empty visual-only transcript instead of failing

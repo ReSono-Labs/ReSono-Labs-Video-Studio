@@ -200,7 +200,7 @@ work/<project_id>/
       decisions.jsonl            # sanitized typed tool decisions; never provider thought content
 ```
 
-Each separately selected source creates its own project. The supported source duration is 60–1,800 seconds (1–30 minutes). The application processes one active analysis/render operation at a time, but completed projects remain resumable by their local project URL; this is not a single-run or single-source application.
+Each separately selected source creates its own project. The supported source duration is greater than zero and no more than 1,800 seconds (30 minutes); there is no source-duration minimum. The application processes one active analysis/render operation at a time, but completed projects remain resumable by their local project URL; this is not a single-run or single-source application.
 
 Approved outputs use:
 
@@ -392,7 +392,7 @@ Do not add navigation, a dashboard, a timeline, drag-and-drop editing, theme con
 4. Compute SHA-256.
 5. Run ffprobe and validate:
    - supported readable video stream
-   - duration from 60 to 1,800 seconds (1–30 minutes); the current six-minute real source is only the acceptance fixture
+   - positive duration no greater than 1,800 seconds (30 minutes); there is no source minimum, and the current six-minute real source is only the acceptance fixture
    - nonzero width, height, and duration
 6. Reject invalid media with a plain-language message.
 
@@ -404,6 +404,8 @@ Do not add navigation, a dashboard, a timeline, drag-and-drop editing, theme con
    - segment text and timestamps
    - individual word text, start, and end
 4. Ensure timestamps are monotonic and inside the source duration.
+   - Faster Whisper may occasionally return a nonblank word with an exact zero-length interval at the same start as the following valid word. Split that following interval deterministically between the two words, preserving both words and strict ordering.
+   - Continue rejecting missing, negative, reversed, blank, non-monotonic, or otherwise irreparable word timings.
 5. Remove the extracted PCM file after a valid transcript is persisted.
 
 When no audio stream exists or Whisper finds no usable speech, persist a valid empty local transcript and an explicit project warning, then continue in visual-only mode. Do not retry Whisper indefinitely, invent words, captions, music, or speech. Gemini remains mandatory: it receives the actual reduced video and an explicit statement that it must choose visual self-contained moments without relying on a transcript.

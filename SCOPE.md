@@ -4,7 +4,7 @@ This document is the separate, authoritative source of truth for the goal and sc
 
 ## Goal
 
-Build a simple personal tool that helps one non-editor turn each supported long-form video into a source-supported set of polished short vertical videos, then improve selected videos through a separate human-guided editorial phase. The result may be intended for a website, social channel, product or process demonstration, teaching, support, sales enablement, an internal update, or another user-named destination. The roughly six-minute real source is the acceptance fixture, not a product limit.
+Build a simple personal tool that helps one non-editor turn each supported video into a source-supported set of polished short vertical videos, then improve selected videos through a separate human-guided editorial phase. The result may be intended for a website, social channel, product or process demonstration, teaching, support, sales enablement, an internal update, or another user-named destination. The roughly six-minute real source is the acceptance fixture, not a product limit.
 
 The tool must use AI to identify promising, self-contained moments and propose editorial improvements, but the user remains in control. Nothing is published automatically. The user previews candidates, records timestamped revision notes, decides which clips may enter editorial review, approves any revised preview, and exports only approved clips.
 
@@ -23,6 +23,8 @@ The user explicitly approved public-repository preparation on 2026-07-27. This p
 The user explicitly approved a product-label correction on 2026-07-27. The product name is `ReSono Labs Video Studio`. Current user-facing labels, active AI instructions, and current product documentation must describe an agnostic AI-assisted video-production workflow rather than a social-video platform. Social videos remain one supported outcome, not the product identity or default assumption. The existing `resono_clipper` Python package name and truthful historical progress records may remain internal to avoid an unrelated, risky code/package migration.
 
 The user explicitly authorized the initial GitHub publication on 2026-07-27 by supplying `git@github.com:ReSono-Labs/ReSono-Labs-Video-Studio.git` and instructing that the repository be clean and the API key not be uploaded. This permits one initial commit, configuring that exact remote, and pushing only the already-audited public file set after a final credential/private-data scan and test pass. It does not authorize tracking `.env`, local projects or media, adding CI/release infrastructure, changing repository visibility, creating releases, or publishing any later unreviewed change.
+
+The user explicitly removed the source-video minimum duration on 2026-07-27. Any readable supported video with a positive duration may enter the workflow, up to the existing 30-minute maximum. The interface and intake validator must not describe or enforce a one-minute floor. This correction changes source eligibility only; the remaining excerpt and narration duration contracts must be corrected separately and consistently before the product can be described as duration-agnostic end to end.
 
 ## Mandatory AI Ingestion and Clip-Decision Workflow
 
@@ -87,8 +89,8 @@ The Phase 1 export is only an export of the current selected source excerpt. It 
 
 - One local video at a time
 - MP4, MOV, or MKV container readable by the installed FFmpeg
-- Primary target: approximately six minutes
-- Supported range: 1–30 minutes
+- Acceptance fixture: approximately six minutes
+- Supported duration: greater than zero and no more than 30 minutes; there is no product minimum
 - Primarily English spoken content, plus silent or no-audio visual recordings
 - A short optional starting goal, followed by a saved adaptive Gemini interview that can recommend an outcome when the user is unsure
 - An optional editorial brief: audience, business goal, platforms, brand voice, call to action, approved/forbidden claims, website or reference URLs, and an audio policy

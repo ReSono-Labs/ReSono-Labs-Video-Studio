@@ -7,6 +7,7 @@ import time
 from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
+import pytest
 
 from resono_clipper.app import create_app
 from resono_clipper.models import ProjectStatus, Stage, TranscriptDocument, TranscriptSegment, TranscriptWord, TranscriptionResult
@@ -16,6 +17,7 @@ from resono_clipper.select import SelectionService
 from resono_clipper.transcribe import (
     FasterWhisperTranscriber,
     NoUsableSpeechError,
+    TranscriptionError,
     TranscriptionService,
     temporary_audio_path,
     transcript_path,
@@ -159,6 +161,62 @@ def test_faster_whisper_adapter_uses_required_cpu_word_timestamp_options(tmp_pat
         )
     ]
     assert result.segments[0].words[-1].end == 2.0
+
+
+def test_faster_whisper_adapter_repairs_an_exact_zero_length_word(tmp_path: Path) -> None:
+    class FakeModel:
+        def transcribe(self, _audio_name: str, **_kwargs: object):
+            segments = iter(
+                [
+                    SimpleNamespace(
+                        start=14.96,
+                        end=15.86,
+                        text=" A complete phrase.",
+                        words=[
+                            SimpleNamespace(word=" A", start=14.96, end=14.96),
+                            SimpleNamespace(word=" complete", start=14.96, end=15.12),
+                            SimpleNamespace(word=" phrase.", start=15.12, end=15.86),
+                        ],
+                    )
+                ]
+            )
+            return segments, SimpleNamespace(language="en")
+
+    adapter = FasterWhisperTranscriber(
+        model_factory=lambda *_args, **_kwargs: FakeModel(),
+    )
+    result = adapter.transcribe(tmp_path / "transcription.wav", "small.en")
+    words = result.segments[0].words
+
+    assert [word.text for word in words] == [" A", " complete", " phrase."]
+    assert [(word.start, word.end) for word in words] == [
+        (14.96, 15.04),
+        (15.04, 15.12),
+        (15.12, 15.86),
+    ]
+
+
+def test_faster_whisper_adapter_still_rejects_reversed_word_timing(tmp_path: Path) -> None:
+    class FakeModel:
+        def transcribe(self, _audio_name: str, **_kwargs: object):
+            segments = iter(
+                [
+                    SimpleNamespace(
+                        start=1.0,
+                        end=2.0,
+                        text=" Broken timing.",
+                        words=[SimpleNamespace(word=" Broken", start=1.8, end=1.2)],
+                    )
+                ]
+            )
+            return segments, SimpleNamespace(language="en")
+
+    adapter = FasterWhisperTranscriber(
+        model_factory=lambda *_args, **_kwargs: FakeModel(),
+    )
+
+    with pytest.raises(TranscriptionError, match="invalid word timestamps"):
+        adapter.transcribe(tmp_path / "transcription.wav", "small.en")
 
 
 def test_valid_completed_transcription_is_skipped_on_retry(settings) -> None:

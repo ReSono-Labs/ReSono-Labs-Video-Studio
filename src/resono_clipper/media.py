@@ -14,7 +14,6 @@ from .models import SourceInfo
 
 SUPPORTED_SUFFIXES = {".mp4", ".mov", ".mkv"}
 COPY_CHUNK_BYTES = 1024 * 1024
-MIN_DURATION_SECONDS = 60.0
 MAX_DURATION_SECONDS = 1_800.0
 
 
@@ -138,8 +137,8 @@ def probe_video(path: Path, runner: Runner = subprocess.run) -> ProbedVideo:
 
 
 def _validate_metadata(metadata: ProbedVideo) -> None:
-    if not MIN_DURATION_SECONDS <= metadata.duration_seconds <= MAX_DURATION_SECONDS:
-        raise MediaIntakeError("Video length must be between 1 minute and 30 minutes.")
+    if metadata.duration_seconds <= 0 or metadata.duration_seconds > MAX_DURATION_SECONDS:
+        raise MediaIntakeError("Video length must be greater than 0 seconds and no more than 30 minutes.")
     if metadata.width <= 0 or metadata.height <= 0 or metadata.fps <= 0:
         raise MediaIntakeError("Video must have valid dimensions and frame rate.")
 

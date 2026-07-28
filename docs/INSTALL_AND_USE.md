@@ -80,7 +80,7 @@ Open that address in a browser. Keep the terminal open while using the applicati
 
 ### Projects
 
-Choose `New video`, select one MP4, MOV, or MKV, and optionally describe what the result should accomplish. The source must be readable by FFmpeg and between 1 and 30 minutes.
+Choose `New video`, select one MP4, MOV, or MKV, and optionally describe what the result should accomplish. The source must have a positive duration, be readable by FFmpeg, and be no longer than 30 minutes. There is no minimum duration.
 
 `Prepare this video` copies and validates the source locally. It does not call Gemini.
 

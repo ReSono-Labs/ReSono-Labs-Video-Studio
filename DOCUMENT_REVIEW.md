@@ -22,7 +22,7 @@ Answer: **Yes.**
 
 - The build belongs only in the checked-out repository root.
 - Source videos may remain outside the repository.
-- Each supported 1–30 minute source creates a separate local project; one active job is a reliability limit, not a one-run or one-source limit.
+- Each supported positive-duration source up to 30 minutes creates a separate local project; one active job is a reliability limit, not a one-run or one-source limit.
 - Selected sources are copied for working use and originals are never modified.
 
 ## Question 3: Would I drift?

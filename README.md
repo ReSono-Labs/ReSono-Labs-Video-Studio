@@ -159,7 +159,17 @@ When transcription is ready, analysis advances through the same action:
 
 The application no longer asks Gemini for “up to six.” It retains every strong non-duplicative candidate returned by the validated analysis. There is still no requirement to fill a quota: one, many, or zero can be correct for a source.
 
-The current renderer accepts complete 20–60 second candidate excerpts. That is a media-contract limit still enforced by the existing safe backend, not a target count and not a claim that every outcome should use the same final length. The saved strategy can recommend a broader treatment; expanding the renderer contract must be validated separately rather than silently breaking the working path.
+### Known duration limitation
+
+The current implementation is **not duration-agnostic end to end**:
+
+- initial candidate selection accepts only complete 20–60-second excerpts;
+- editorial boundary revisions also enforce one contiguous 20–60-second range; and
+- the current timed-narration treatment requires exactly four 9–11-second beats, so narrated drafts are strongly biased toward approximately 40 seconds.
+
+These are hard backend validation rules, not merely recommendations or UI defaults. The saved strategy may recommend a different duration, but the current renderer path will still enforce these limits. Source intake itself has no minimum duration and accepts valid videos up to 30 minutes.
+
+The limits can be changed in code, but there is intentionally no single duration setting that pretends the rest of the pipeline is adaptive. A safe change must update the selection prompt and boundary correction in `select.py`, manual timing validation in `review.py`, editorial-plan validation in `revise.py`, the beat schema/pacing/render path in `narration.py`, and their tests and governing documentation together. Until that coordinated change is implemented and validated, this project should not be described as duration-agnostic output.
 
 ### 5. Select source moments
 
