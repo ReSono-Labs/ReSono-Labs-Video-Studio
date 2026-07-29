@@ -51,6 +51,8 @@ Failed narration plans are durable local revision inputs. A clip-specific `Revie
 
 Failed-draft resolution writes its current milestone to the existing `ProjectState.active_operation`: resolving with Gemini, validating the replacement, generating narration, and rendering the local review preview. The browser displays that durable value and the heartbeat is maintained by the existing one-process operation mechanism. Terminal success or failure clears the active operation after the queue item is updated.
 
+The finished-output folder action is a `POST` under the existing project API. The server loads the project, derives exactly `Settings.output_dir / project_id`, requires that directory to contain a finished MP4, and invokes the Linux desktop folder opener with an argument array and no shell. The request accepts no filesystem path. Tests replace the opener through the application factory seam.
+
 ## Required Runtime
 
 - Linux

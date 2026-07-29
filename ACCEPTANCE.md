@@ -25,6 +25,7 @@
 - [ ] Failed-draft resolution sends the saved brief/direction, bounded source-video context, rejected complete plan, exact local failure/measurements, and unchanged constraints; it saves a new draft only after deterministic and direct-video validation.
 - [ ] A resolution provider interruption preserves the failed plan and learning record and leaves the same review-screen action retryable without silently starting a fresh plan.
 - [ ] During failed-draft resolution, the project header displays a refresh-safe durable milestone for Gemini resolution, replacement validation, narration generation, or local preview rendering; it does not call every stage `Rendering locally`.
+- [ ] A completed visual or narrated export shows a large `Open finished video folder` button. It opens only the current project's fixed local output directory and accepts no caller-controlled path; it does not download, mutate, upload, publish, or re-render media.
 - [ ] Precise timing/visual correction controls appear only after the user requests changes on a result.
 - [ ] Normal timed narration makes one initial TTS call per validated semantic speech segment, reuses cached unchanged segment audio, and stops before exceeding the visible work-unit correction budget.
 - [ ] A Gemini failure displays and persists only safe operation/model/status/quota/retry detail and never a key, prompt, payload, raw response, or provider reasoning.

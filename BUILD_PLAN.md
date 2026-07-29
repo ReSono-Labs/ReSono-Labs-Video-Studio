@@ -41,6 +41,8 @@ With the user's explicit approval on 2026-07-28, a narration plan that exhausts 
 
 That resolution must use the existing durable `active_operation` record to expose truthful milestones for Gemini work, validation, TTS generation, and local rendering. Browser polling reads those saved milestones; it must not infer progress from elapsed time or present all narration work as local rendering.
 
+An approved finished output is already local. Its detail view uses one prominent `Open finished video folder` action backed by a narrow user-triggered endpoint that resolves only the current project's configured output directory. It does not expose arbitrary paths, replace approval, re-render, upload, publish, or add a file-management screen.
+
 ## Phase 0 — Governing Documents
 
 Goal: establish sufficient instructions to build without relying on conversation history.

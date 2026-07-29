@@ -48,6 +48,8 @@ def test_index_serves_the_local_page(settings) -> None:
     assert "Gemini did not find a complete moment to suggest" in script.text
     assert "Resolve with Gemini" in script.text
     assert "editorial/narration/resolve-failure" in script.text
+    assert "Open finished video folder" in script.text
+    assert "Download finished video" not in script.text
 
 
 def test_analyze_rejects_a_planning_interview_that_is_not_ready(settings) -> None:
@@ -93,6 +95,48 @@ def test_project_home_lists_safe_local_summaries(settings) -> None:
             "editorial_candidate_count": 0,
         }
     ]
+
+
+def test_finished_output_folder_action_uses_only_the_fixed_project_directory(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    store.save(project_state(project_id))
+    output_dir = settings.output_dir / project_id
+    output_dir.mkdir(parents=True)
+    (output_dir / "finished.mp4").write_bytes(b"finished video")
+    opened = []
+    app = create_app(
+        settings=settings,
+        store=store,
+        folder_opener=lambda path: opened.append(path),
+        startup_validator=lambda _settings: None,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(f"/api/projects/{project_id}/outputs/open-folder")
+
+    assert response.status_code == 200
+    assert response.json() == {"opened": True}
+    assert opened == [output_dir.resolve()]
+
+
+def test_finished_output_folder_action_rejects_a_project_without_a_final_video(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    store.save(project_state(project_id))
+    opened = []
+    app = create_app(
+        settings=settings,
+        store=store,
+        folder_opener=lambda path: opened.append(path),
+        startup_validator=lambda _settings: None,
+    )
+
+    with TestClient(app) as client:
+        response = client.post(f"/api/projects/{project_id}/outputs/open-folder")
+
+    assert response.status_code == 404
+    assert opened == []
 
 
 def test_active_operation_cancel_endpoint_only_sets_a_durable_cooperative_request(settings) -> None:

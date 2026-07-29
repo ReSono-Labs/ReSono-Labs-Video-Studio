@@ -162,6 +162,7 @@ details[open] > summary { margin-bottom: 12px; }
 .result-card h4, .result-card p { margin: 0; }
 .result-card button { justify-self: start; }
 .result-card .resolve-failure-action { justify-self: stretch; margin-top: 4px; width: 100%; }
+.final-output-action { align-self: stretch; margin-top: 8px; width: 100%; }
 .assisted-mode .advanced-only { display: none !important; }
 .preview-panel, .direction-panel { min-width: 0; }
 .original-reference { margin-top: 16px; }

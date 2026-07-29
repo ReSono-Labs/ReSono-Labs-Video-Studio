@@ -939,7 +939,7 @@ function renderRevisionResult(versions) {
   video.src = mediaUrl(version.artifacts.preview_path);
   revisionResult.append(video);
   if (version.artifacts.output_path) {
-    revisionResult.append(downloadLink(version.artifacts.output_path, "Download finished video"));
+    revisionResult.append(finishedVideoFolderButton());
   } else {
     const approve = document.createElement("button");
     approve.type = "button";
@@ -983,7 +983,7 @@ function renderNarration(versions) {
     const latestReview = (draft.quality_reviews || []).at(-1);
     if (latestReview) card.append(qualityCard(latestReview));
     if (draft.artifacts.output_path) {
-      card.append(downloadLink(draft.artifacts.output_path, "Download finished video"));
+      card.append(finishedVideoFolderButton());
     } else {
       const actions = document.createElement("div");
       actions.className = "direction-actions";
@@ -1567,9 +1567,32 @@ function showHomeStatus(message, isError) {
   homeStatusMessage.textContent = message;
 }
 
+function finishedVideoFolderButton() {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "button-primary button-large final-output-action";
+  button.textContent = "Open finished video folder";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    button.textContent = "Opening folder…";
+    try {
+      await requestJson(
+        `/api/projects/${encodeURIComponent(currentProject.id)}/outputs/open-folder`,
+        { method: "POST" },
+      );
+      showStatus("The finished video folder was opened on this computer.", false);
+    } catch (error) {
+      showStatus(error.message || "The finished video folder could not be opened.", true);
+    } finally {
+      button.disabled = false;
+      button.textContent = "Open finished video folder";
+    }
+  });
+  return button;
+}
+
 function hideHomeStatus() { homeStatusPanel.classList.add("hidden"); }
 function mediaUrl(path) { return `/media/${encodeURIComponent(currentProject.id)}/${path}`; }
-function downloadLink(path, label) { const link = document.createElement("a"); link.className = "secondary-link"; link.href = mediaUrl(path); link.textContent = label; return link; }
 function labeledControl(labelText, control) { const label = document.createElement("label"); label.className = "field"; const text = document.createElement("span"); text.textContent = labelText; label.append(text, control); return label; }
 function isWorking(project) {
   return ["analyzing", "rendering"].includes(project?.status)

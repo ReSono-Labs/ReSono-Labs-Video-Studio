@@ -2,6 +2,14 @@
 
 This file records user-visible changes to ReSono Labs Video Studio. Runtime projects, uploaded sources, generated media, API keys, and local environment files are never part of a release.
 
+## 2026-07-28 — Review recovery and local finished-output access
+
+- Added `Resolve with Gemini` to failed result cards so a saved failed plan can be corrected from `Review & export` with its original brief, exact failure, rejected plan, and bounded source-video context.
+- Added refresh-safe recovery milestones for Gemini resolution, validation, narration generation, and local rendering.
+- Made the failed-draft recovery action large and visually prominent.
+- Replaced the understated finished-video download link with a large `Open finished video folder` action because approved exports already live locally.
+- The folder action derives only the current project's configured output directory, accepts no browser-supplied path, and performs no upload, publishing, media mutation, or re-render.
+
 ## 2026-07-28 — Duration-agnostic Gemini video workflow
 
 ### Output duration and continuity

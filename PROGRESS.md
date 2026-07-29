@@ -1,5 +1,41 @@
 # Progress
 
+## 2026-07-28 — Local finished-output folder action
+
+Status: Implemented and deterministically validated.
+
+User approval: replace the small final-video download link with a much larger action, then corrected the action to `Open finished video folder` because the export is already local; update the changelog and GitHub.
+
+Exact subtask: replace both completed visual and narrated output links with one prominent button that opens only the current project's configured output directory through a narrow user-triggered local endpoint.
+
+Invariants: no caller-supplied path, no source/output mutation, no render, download copy, upload, publishing, new page, dependency, database, queue, or general file browser.
+
+Implemented:
+
+- [x] Replaced both completed visual-revision and narrated-export text links with one shared large, primary, full-width `Open finished video folder` button.
+- [x] Added one narrow project API action that loads the project and derives only `Settings.output_dir / project_id`; the browser supplies no path.
+- [x] Requires the resolved directory to remain directly beneath the configured output root and contain a non-temporary finished MP4 before invoking the opener.
+- [x] Uses `xdg-open` through an argument array with no shell. The action does not render, alter, copy, upload, or publish media.
+- [x] Added an application-factory test seam for the desktop opener without adding a dependency.
+- [x] Updated `CHANGELOG.md`, public workflow documentation, scope, technical contract, build plan, and acceptance criteria.
+
+Evidence:
+
+- Python compilation, JavaScript syntax, and `git diff --check` passed.
+- Focused API/UI suite: 12 passed.
+- Complete deterministic suite: 156 passed in 11.24 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- Tests prove the UI contains `Open finished video folder` and no `Download finished video`, the endpoint passes only the exact resolved project output directory to the opener, and no opener runs without a finished MP4.
+- Project `68d843433079` was idle and complete before implementation; its finished export and source were not changed.
+
+### Local Finished-Output Folder Context Recheck
+
+- [x] Confirmed this is the user-approved final-output presentation correction and not a file-management feature.
+- [x] Confirmed the server accepts no path, filename, command, or shell input and can open only the fixed configured project output directory.
+- [x] Confirmed approval, export validation, source preservation, output persistence, and all AI/render behavior remain unchanged.
+- [x] Confirmed no dependency, process, page, database, queue, provider action, publishing path, automatic launch, or unrelated feature was added.
+
+Result: approved local exports now expose the appropriate prominent local action—open their containing folder—rather than presenting an understated browser download link.
+
 ## 2026-07-28 — Failed-draft resolution progress tracking
 
 Status: Implemented and deterministically validated; server restart intentionally deferred while the owner's final export is running.

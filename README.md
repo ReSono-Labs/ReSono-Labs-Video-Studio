@@ -239,7 +239,7 @@ A generated-draft detail contains the exact narration script, voice, duration, a
 - `Optional AI quality check` reveals `Run one screenshot review`, which sends representative screenshots from the real render to Gemini for one structured critique. It does not modify or retry the video.
 - `Request changes` reveals the timestamped correction tools for that selected result. They are not shown before a result exists.
 - `Approve and make full-quality video` starts the validated local 1080×1920 export.
-- `Download finished video` appears only when that export exists.
+- A large `Open finished video folder` button appears only when that export exists. It asks the local application to open this project's fixed output directory; no path is accepted from the browser.
 
 `Request changes` exposes timestamped correction tools:
 

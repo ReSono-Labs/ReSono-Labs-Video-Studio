@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import secrets
 import shutil
+import subprocess
 from threading import Event, Lock, Thread
 from typing import Annotated, AsyncIterator, Callable
 
@@ -54,6 +55,7 @@ from .transcribe import TranscriptionError, TranscriptionService
 
 
 StartupValidator = Callable[[Settings], None]
+FolderOpener = Callable[[Path], None]
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
@@ -71,11 +73,13 @@ def create_app(
     narration_service: NarrationService | None = None,
     quality_service: QualityService | None = None,
     interview_service: InterviewService | None = None,
+    folder_opener: FolderOpener | None = None,
 ) -> FastAPI:
     """Create the small local app without adding a separate frontend service."""
 
     resolved_settings = settings or Settings.from_environment()
     resolved_store = store or ProjectStore(resolved_settings)
+    resolved_folder_opener = folder_opener or _open_local_folder
     resolved_transcription_service = transcription_service or TranscriptionService(resolved_store, resolved_settings)
     resolved_selection_service = selection_service or SelectionService(resolved_store, resolved_settings)
     resolved_preview_service = preview_service or PreviewService(resolved_store, resolved_settings)
@@ -631,6 +635,32 @@ def create_app(
         if path is None or not path.is_file():
             raise HTTPException(status_code=404, detail="Media was not found.")
         return FileResponse(path)
+
+    @app.post("/api/projects/{project_id}/outputs/open-folder")
+    def open_finished_output_folder(project_id: str) -> dict[str, bool]:
+        """Open only this project's fixed local finished-output directory."""
+
+        try:
+            project = resolved_store.load(project_id)
+        except (ProjectNotFoundError, ProjectStateError) as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        output_root = resolved_settings.output_dir.resolve()
+        output_dir = (output_root / project.id).resolve()
+        if output_dir.parent != output_root or not output_dir.is_dir():
+            raise HTTPException(status_code=404, detail="The finished video folder is not available.")
+        if not any(
+            path.is_file() and path.suffix.casefold() == ".mp4" and not path.name.startswith(".")
+            for path in output_dir.iterdir()
+        ):
+            raise HTTPException(status_code=404, detail="This project does not have a finished video yet.")
+        try:
+            resolved_folder_opener(output_dir)
+        except OSError as error:
+            raise HTTPException(
+                status_code=500,
+                detail="The local file browser could not open the finished video folder.",
+            ) from error
+        return {"opened": True}
 
     return app
 
@@ -1471,6 +1501,21 @@ def _project_summary(project: ProjectState) -> ProjectSummary:
         candidate_count=len(project.candidates),
         kept_candidate_count=kept_count,
         editorial_candidate_count=editorial_count,
+    )
+
+
+def _open_local_folder(path: Path) -> None:
+    """Launch the Linux file browser for one already-validated local directory."""
+
+    executable = shutil.which("xdg-open")
+    if executable is None:
+        raise OSError("xdg-open is unavailable")
+    subprocess.Popen(
+        [executable, str(path)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
     )
 
 
