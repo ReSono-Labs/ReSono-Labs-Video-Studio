@@ -78,10 +78,18 @@ h4 { font-size: 1rem; margin-bottom: 6px; }
 .card-heading > div, .section-heading > div, .workspace-hero > div { min-width: 0; }
 .project-library { margin: 0 auto; max-width: 980px; }
 .project-list { display: grid; gap: 10px; margin-top: 18px; }
-.project-row { align-items: center; background: rgba(255,255,255,.026); border: 1px solid var(--line); border-radius: var(--radius-md); display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr) auto auto; padding: 14px; }
+.project-row { align-items: center; background: rgba(255,255,255,.026); border: 1px solid var(--line); border-radius: var(--radius-md); display: grid; gap: 12px; grid-template-columns: minmax(0, 1fr) auto auto auto; padding: 14px; position: relative; }
 .project-row:hover { background: rgba(255,255,255,.045); border-color: rgba(98,197,220,.24); }
 .project-name { font-size: .98rem; font-weight: 800; margin: 0; overflow-wrap: anywhere; }
 .project-meta { color: var(--muted); font-size: .82rem; margin: 3px 0 0; }
+.project-menu { position: relative; }
+.project-menu summary { align-items: center; border: 1px solid var(--line); border-radius: 10px; color: var(--muted); cursor: pointer; display: flex; font-size: .8rem; font-weight: 900; height: 36px; justify-content: center; list-style: none; width: 40px; }
+.project-menu summary::-webkit-details-marker { display: none; }
+.project-menu summary:hover, .project-menu[open] summary { background: rgba(255,255,255,.08); color: var(--text); }
+.project-menu-items { background: #121c30; border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: var(--shadow); display: grid; min-width: 150px; overflow: hidden; position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; }
+.project-menu-action { background: transparent; border: 0; color: var(--text); font-size: .84rem; font-weight: 750; padding: 10px 12px; text-align: left; }
+.project-menu-action:hover { background: rgba(255,255,255,.07); }
+.project-menu-danger { color: var(--danger); }
 .empty-state { background: rgba(255,255,255,.025); border: 1px dashed var(--line-strong); border-radius: var(--radius-md); color: var(--muted); padding: 20px; text-align: center; }
 
 .workspace { display: grid; gap: 22px; }
@@ -253,6 +261,8 @@ input:focus, textarea:focus, select:focus { border-color: var(--cyan); box-shado
   .clip-review-card { padding: 16px; }
   .project-row { align-items: stretch; grid-template-columns: 1fr; }
   .project-row .button-secondary { width: 100%; }
+  .project-row > div:first-child { padding-right: 46px; }
+  .project-menu { position: absolute; right: 17px; top: 17px; }
   .hero-actions, .hero-actions button, .direction-actions, .direction-actions button, .summary-actions, .summary-actions button { width: 100%; }
   .direction-choice-grid, .options-grid, .timing-form { grid-template-columns: 1fr; }
   .primary-video, .clip-review-card video, .original-reference video, .narration-draft video, .revision-result video { width: 100%; }

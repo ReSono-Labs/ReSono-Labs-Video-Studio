@@ -26,6 +26,7 @@
 - [ ] A resolution provider interruption preserves the failed plan and learning record and leaves the same review-screen action retryable without silently starting a fresh plan.
 - [ ] During failed-draft resolution, the project header displays a refresh-safe durable milestone for Gemini resolution, replacement validation, narration generation, or local preview rendering; it does not call every stage `Rendering locally`.
 - [ ] A completed visual or narrated export shows a large `Open finished video folder` button. It opens only the current project's fixed local output directory and accepts no caller-controlled path; it does not download, mutate, upload, publish, or re-render media.
+- [ ] Each saved-project row has one compact secondary menu—not a field of management buttons—with rename and confirmed delete. Rename survives restart without changing source metadata/bytes. Delete is refused during active work and removes only the selected project's validated work/output directories.
 - [ ] Precise timing/visual correction controls appear only after the user requests changes on a result.
 - [ ] Normal timed narration makes one initial TTS call per validated semantic speech segment, reuses cached unchanged segment audio, and stops before exceeding the visible work-unit correction budget.
 - [ ] A Gemini failure displays and persists only safe operation/model/status/quota/retry detail and never a key, prompt, payload, raw response, or provider reasoning.
@@ -129,6 +130,8 @@ Implementation may use fake Gemini candidates to build and test later determinis
 - Single-operation lock and HTTP 409 conflict
 - Stale active state becomes retryable after server restart
 - Safe project-home summaries include no source paths, hashes, secrets, raw prompts, transcripts, or cross-project analytics, and are sorted by last local activity
+- Legacy projects without a display name fall back to the source filename; rename persists a bounded display name only
+- Project deletion requires explicit confirmation, refuses active work, accepts no path, and preserves every non-target project while removing the target work/output directories
 
 ### Media Intake
 

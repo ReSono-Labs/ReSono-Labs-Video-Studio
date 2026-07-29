@@ -1,5 +1,53 @@
 # Progress
 
+## 2026-07-28 — Compact project rename/delete correction
+
+Status: Implemented, deterministically validated, rebuilt, and running locally.
+
+User approval: add project rename and confirmed deletion of a project and all of its local files from the project screen, while keeping edit/delete controls small and avoiding button clutter.
+
+Exact subtask: add one compact project-row overflow menu on the existing local project home. Rename stores a separate display name without changing source metadata. Confirmed deletion removes only the validated project's work/output directories and is refused while local work is active.
+
+Invariants: one process/page, local JSON, no caller path, no bulk actions, no dashboard/search/filtering, no source mutation during rename, no deletion during active work, no dependency/service/database/queue/provider/render/publishing change.
+
+Entry context recheck:
+
+- [x] Read the required governing documents completely in the mandated order.
+- [x] Reread `GROUNDING-BASELINE.md`, `SCOPE.md`, and Phases 0–5 before entering this Phase 5 project-home correction.
+- [x] Identified the exact unchecked correction in `BUILD_PLAN.md` and confirmed the user's explicit scope approval.
+- [x] Confirmed a separate optional display-name field is required because the current UI name is the preserved source filename.
+- [x] Confirmed deletion must resolve only generated project IDs below the configured work/output roots and must coordinate with the existing one-operation lock.
+
+Implemented:
+
+- [x] Added optional `ProjectState.display_name`; legacy project JSON loads with `null` and every project summary falls back to the preserved source filename.
+- [x] Added one compact three-dot menu per saved-project row. `Rename` and `Delete project` appear only inside that menu and do not appear throughout the focused work views.
+- [x] Rename normalizes a nonblank name of at most 100 characters and atomically saves only the display label. The original source filename, working path, hash, and bytes remain unchanged.
+- [x] Delete requires browser confirmation and a strict server body containing only `confirmed: true`; caller paths and extra fields are rejected.
+- [x] Both operations coordinate with the existing one-operation lock and independently reject a project whose durable operation is still active.
+- [x] Delete derives only the validated generated project ID beneath the configured work/output roots, removes those two directories, and leaves every other project untouched.
+- [x] Updated the scope, build, technical, acceptance, README, and changelog contracts without adding a project dashboard or bulk-management surface.
+
+Evidence:
+
+- Focused project-store/API suite: 23 passed.
+- Complete deterministic suite: 162 passed in 6.58 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- Python compilation, JavaScript syntax, and `git diff --check` passed.
+- Regression coverage proves legacy display fallback, rename persistence, source-byte preservation, confirmation refusal, active-operation refusal, caller-path rejection, target work/output deletion, and non-target preservation.
+- The retained real project `68d843433079` was checked before restart and remains `complete` with no active operation; no project-management action was invoked against it.
+- Rebuilt through `./run.sh` and restarted the idle server at `127.0.0.1:8765` as PID `512999`.
+- Live HTTP/UI verification returned 200, exposed legacy source-name fallback in every saved-project summary, served the new rename/delete JavaScript, and showed one small three-dot action per project row in a 1440×900 headless browser capture.
+- No live rename or deletion was invoked; all real local project directories and outputs remain untouched.
+
+### Compact Project Rename/Delete Context Recheck
+
+- [x] Reread `GROUNDING-BASELINE.md`, `SCOPE.md`, Phases 0–5 and the new correction in `BUILD_PLAN.md`, and the prior phase completion/context evidence.
+- [x] Compared the implementation with the approved project-home goal, explicit non-goals, local privacy boundary, source-preservation rule, and one-operation constraint.
+- [x] Confirmed rename changes no source metadata or media, and deletion is the user's explicit destructive action with both browser and server confirmation.
+- [x] Confirmed no arbitrary path, bulk action, search/filter, dashboard, second page/process, dependency, database, queue, provider action, renderer behavior, publishing path, or unrelated feature was added.
+
+Result: saved projects now have compact, local lifecycle controls without turning the project picker or focused workflow into a management dashboard.
+
 ## 2026-07-28 — Local finished-output folder action
 
 Status: Implemented and deterministically validated.

@@ -43,6 +43,8 @@ That resolution must use the existing durable `active_operation` record to expos
 
 An approved finished output is already local. Its detail view uses one prominent `Open finished video folder` action backed by a narrow user-triggered endpoint that resolves only the current project's configured output directory. It does not expose arbitrary paths, replace approval, re-render, upload, publish, or add a file-management screen.
 
+The project home may also expose one compact overflow menu per saved project for the user-approved `Rename` and `Delete project` actions. Rename stores only a separate display name. Delete requires explicit confirmation, is refused while local work is running, accepts no path, and removes only the validated project's work and output directories. These actions do not add search, filtering, bulk operations, a dashboard, another page, or a general file manager.
+
 ## Phase 0 — Governing Documents
 
 Goal: establish sufficient instructions to build without relying on conversation history.
@@ -307,6 +309,21 @@ Exit checks:
 - A chosen clip can be understood, directed, and submitted for its already-scoped creative run without reading raw JSON or encountering a pile of competing controls.
 - Existing project URLs, candidates, notes, drafts, approvals, and artifact paths still work unchanged.
 - The single-page vanilla app remains responsive and no new dependency, worker, database, queue, hosted service, framework, project-management feature, or publishing path exists.
+
+### User-Approved Compact Project Rename/Delete Correction — 2026-07-28
+
+- [x] Add a backward-compatible optional project display name without changing the preserved source filename, working source path, source hash, or media bytes.
+- [x] Add one compact secondary overflow menu to each saved-project row with `Rename` and `Delete project`; keep both actions off the focused Plan/Select/Create/Review work views.
+- [x] Validate a nonblank bounded rename on the server and persist it atomically.
+- [x] Require an explicit browser confirmation before deletion and reject stale/unconfirmed or active-operation deletion attempts.
+- [x] Delete only the validated `work/<project_id>` and `outputs/<project_id>` directories; accept no caller path and preserve every other project.
+- [x] Add store/API/static behavior tests for legacy display fallback, rename persistence, confirmation contract, active-work refusal, path isolation, and work/output removal.
+
+Exit checks:
+
+- A renamed project shows its new name after refresh/restart while its source metadata and bytes remain unchanged.
+- A confirmed deletion removes only the selected project's state/media/artifacts and approved outputs, returns the browser to the refreshed project home, and cannot target another path.
+- Project cards still have one primary `Open project` action and one unobtrusive management menu; no button pile, dashboard, bulk action, dependency, service, or unrelated workflow change exists.
 
 ## Phase 6 — Hardening and Real-Video Acceptance
 

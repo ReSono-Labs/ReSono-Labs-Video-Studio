@@ -53,6 +53,8 @@ Failed-draft resolution writes its current milestone to the existing `ProjectSta
 
 The finished-output folder action is a `POST` under the existing project API. The server loads the project, derives exactly `Settings.output_dir / project_id`, requires that directory to contain a finished MP4, and invokes the Linux desktop folder opener with an argument array and no shell. The request accepts no filesystem path. Tests replace the opener through the application factory seam.
 
+Project rename and deletion remain narrow project-home operations. `ProjectState.display_name` is optional so legacy project JSON continues to load; when absent, the UI falls back to the immutable source display filename. Rename validates and atomically saves only this field. Delete accepts a confirmation boolean but no path, acquires the existing one-operation lock, reloads the project, rejects active work, and removes exactly the validated `work/<project_id>` and `outputs/<project_id>` directories. It never follows a caller-selected filesystem target or affects another project.
+
 ## Required Runtime
 
 - Linux
@@ -226,6 +228,7 @@ Write JSON atomically: write a sibling temporary file, flush it, then replace th
 {
   "schema_version": 1,
   "id": "generated-id",
+  "display_name": "Optional local project name",
   "created_at": "ISO-8601 UTC",
   "updated_at": "ISO-8601 UTC",
   "status": "ready|analyzing|review|rendering|complete|failed",
@@ -335,6 +338,8 @@ All routes are under one FastAPI application.
 | `GET` | `/api/projects` | Return safe, small local project summaries for the project home only; no search, filtering, mutation, or cross-project analytics |
 | `POST` | `/api/projects` | Accept one multipart video, validate it, copy it to a new project, return project JSON |
 | `GET` | `/api/projects/{id}` | Return current project JSON for polling and resume |
+| `PATCH` | `/api/projects/{id}` | Rename only the project's local display name; source metadata and media remain unchanged |
+| `DELETE` | `/api/projects/{id}` | After explicit confirmation and while idle, delete only this project's validated work/output directories |
 | `POST` | `/api/projects/{id}/analyze` | Start the one allowed analysis job only after the persisted planning interview is ready |
 | `PATCH` | `/api/projects/{id}/candidates/{candidate_id}` | Change decision and/or bounded start/end values |
 | `POST` | `/api/projects/{id}/render` | Render only candidates whose decision is `keep` |
@@ -361,7 +366,7 @@ Do not add WebSockets. The UI polls `GET /api/projects/{id}` every two seconds w
 
 The single page is stateful and focused, not a single endlessly expanded form:
 
-1. **Project home:** the initial local view shows two clear choices: `New video` and one compact card per saved local project. A card contains only the source name, last local activity, plain state, candidate/draft count when known, and `Open project`. It is a local resume picker—not a dashboard, history-management product, search surface, or analytics view.
+1. **Project home:** the initial local view shows two clear choices: `New video` and one compact card per saved local project. A card contains only the project display name (falling back to source name), last local activity, plain state, candidate/draft count when known, `Open project`, and one unobtrusive overflow menu for rename/delete. It is a local resume picker—not a dashboard, history-management product, search surface, bulk-action surface, or analytics view.
 2. **New video:** file picker and optional request. Hide this view after a saved project is resumed; expose a small `Projects` link instead.
 3. **Phase 1 review:** one candidate at a time, labelled `Clip N of M`, with one player and a short plain-language reason. `Keep this clip` and `Skip this clip` sit with the current clip as the primary decision; `Back` and `Next` are secondary navigation. The optional start/end adjustment is collapsed and never shown as a row of competing buttons.
 4. **Phase 1 summary:** show kept/skipped/undecided counts. `Continue to Phase 2` is the sole primary forward action when at least one clip is kept. `Export current clip` remains secondary and clearly means a plain Phase 1 source export.

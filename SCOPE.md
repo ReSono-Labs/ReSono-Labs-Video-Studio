@@ -20,6 +20,8 @@ The user explicitly approved progress tracking for that resolution flow on 2026-
 
 The user explicitly corrected the finished-output action on 2026-07-28. Because approved exports already exist in the application's local output directory, the generated-draft detail must present one large `Open finished video folder` action instead of an understated browser download link. The user-triggered server action may open only that project's fixed local output directory through the operating system; it accepts no caller-supplied path and performs no publishing, upload, file mutation, or automatic launch.
 
+The user explicitly approved local project rename and deletion on 2026-07-28. The project home may expose one compact secondary menu per saved project, containing `Rename` and `Delete project`; it must not scatter management buttons across the work views or add search, filtering, bulk actions, or a dashboard. Rename changes only a validated local display name and never changes the preserved source filename or bytes. Delete requires an explicit browser confirmation, is rejected while local work is active, accepts no path, and removes only that project's validated local work directory and matching local output directory.
+
 The default presentation is `Assisted`: Gemini guides a non-creative user in plain language and the interface shows only the next useful action. A project may explicitly switch to `Advanced` to reveal precise direction, voice, research, timing, and visual-only controls for an experienced user or agency. Gemini may suggest that switch when the user's instructions show production expertise, but it must not change modes without the user choosing it. Both modes use the same validated backend and quality requirements.
 
 The user explicitly approved the complete workflow cleanup on 2026-07-27, including planning-time web research and TTS voice controls. Planning may use Gemini Google Search and URL Context only when the user enables research or supplies/asks to inspect a public URL. Returned citations are saved locally with the plan. Assisted mode may recommend one allow-listed built-in voice; Advanced mode may let the user select an allow-listed voice and delivery direction. Voice cloning, arbitrary uploaded voices, automatic narration, uncited current-web claims, and open-ended provider tools remain prohibited.
@@ -132,6 +134,7 @@ The system may return one candidate, many candidates, or none. It must say why w
 
 - Local web interface bound to localhost
 - One small local project home that clearly separates `New video` from resuming a saved local project; it shows only project name, last activity, simple status, and an open action
+- Compact single-project rename and confirmed-delete actions on the project home; deletion removes only that project's local work/output directories and is unavailable while work is active
 - A saved, local Gemini planning interview before analysis, with one question at a time, a visible current brief, a readiness-gated analysis action, and useful recommendations when the user is unsure
 - Source-aware planning context that tells Gemini the application will analyze the already-uploaded video, along with its filename, duration, audio/speech state, goal, and current workflow stage
 - Optional planning-time Gemini Google Search and URL Context with locally saved citations and a visible research disclosure
@@ -201,7 +204,7 @@ These items must not be implemented in version 1:
 - Generated background music, voice cloning, celebrity/third-party voice imitation, or automatic voice narration without an explicit user action and preview
 - Generating fake images merely to evaluate an edit. The quality loop must inspect the real rendered video and locally extracted frames; future generated visual assets would require their own explicit scope change.
 - Invented spoken captions or altered factual claims. A Gemini TTS narration is allowed only when the user reviews its exact script, it is evidence-bound, and it is visibly labelled as narration rather than a transcript.
-- Collaboration, comments, review links, shared workspaces, a project-management dashboard, project search, filtering, tags, or bulk project actions
+- Collaboration, comments, review links, shared workspaces, a project-management dashboard, project search, filtering, tags, or bulk project actions; the approved compact single-project rename/delete menu is not a bulk-management surface
 - A trained proprietary virality model
 - A fake or uncalibrated “viral percentage”
 - General-purpose support for every video genre and language

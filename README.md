@@ -116,7 +116,7 @@ Projects
 
 ### 1. Projects: the landing page
 
-`New video` opens intake. The small local project list loads automatically. `Open project` resumes a saved project from its actual state; it does not rerun Gemini or rendering.
+`New video` opens intake. The small local project list loads automatically. `Open project` resumes a saved project from its actual state; it does not rerun Gemini or rendering. A compact three-dot menu on each saved project can rename only its local display label or, after a permanent-deletion confirmation, remove that project's local source, records, drafts, and finished outputs. Project changes are blocked while local processing is active.
 
 Each card shows only the source filename, last activity, simple state, clip counts, and an open action. It is not a hosted dashboard and has no accounts, analytics, search, or publishing.
 

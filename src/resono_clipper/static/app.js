@@ -219,7 +219,7 @@ function projectRow(project) {
   const copy = document.createElement("div");
   const name = document.createElement("p");
   name.className = "project-name";
-  name.textContent = project.source_name;
+  name.textContent = project.display_name || project.source_name;
   const meta = document.createElement("p");
   meta.className = "project-meta";
   meta.textContent = `${projectSummary(project)} · Updated ${formatDate(project.updated_at)}`;
@@ -232,8 +232,71 @@ function projectRow(project) {
   open.type = "button";
   open.textContent = "Open project";
   open.addEventListener("click", () => void openProject(project.id));
-  row.append(copy, state, open);
+  const menu = document.createElement("details");
+  menu.className = "project-menu";
+  const menuToggle = document.createElement("summary");
+  menuToggle.setAttribute("aria-label", `Manage ${project.display_name || project.source_name}`);
+  menuToggle.title = "Project actions";
+  menuToggle.textContent = "•••";
+  const menuItems = document.createElement("div");
+  menuItems.className = "project-menu-items";
+  const rename = document.createElement("button");
+  rename.className = "project-menu-action";
+  rename.type = "button";
+  rename.textContent = "Rename";
+  rename.addEventListener("click", () => void renameProject(project, menu));
+  const remove = document.createElement("button");
+  remove.className = "project-menu-action project-menu-danger";
+  remove.type = "button";
+  remove.textContent = "Delete project";
+  remove.addEventListener("click", () => void deleteProject(project, menu));
+  menuItems.append(rename, remove);
+  menu.append(menuToggle, menuItems);
+  row.append(copy, state, open, menu);
   return row;
+}
+
+async function renameProject(project, menu) {
+  menu.open = false;
+  const currentName = project.display_name || project.source_name;
+  const proposedName = window.prompt("Rename this project", currentName);
+  if (proposedName === null) return;
+  const name = proposedName.trim().replace(/\s+/g, " ");
+  if (!name) {
+    showHomeStatus("Project name cannot be blank.", true);
+    return;
+  }
+  try {
+    await requestJson(`/api/projects/${encodeURIComponent(project.id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+    showHomeStatus(`Renamed to “${name}”.`, false);
+    await loadProjectLibrary();
+  } catch (error) {
+    showHomeStatus(error.message || "This project could not be renamed.", true);
+  }
+}
+
+async function deleteProject(project, menu) {
+  menu.open = false;
+  const name = project.display_name || project.source_name;
+  const confirmed = window.confirm(
+    `Delete “${name}”?\n\nThis permanently deletes its local source, drafts, project records, and finished videos. This cannot be undone.`
+  );
+  if (!confirmed) return;
+  try {
+    await requestJson(`/api/projects/${encodeURIComponent(project.id)}`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirmed: true }),
+    });
+    showHomeStatus(`Deleted “${name}”.`, false);
+    await loadProjectLibrary();
+  } catch (error) {
+    showHomeStatus(error.message || "This project could not be deleted.", true);
+  }
 }
 
 async function openProject(projectId) {
@@ -274,7 +337,7 @@ function displayProject(project, message = "") {
   if (projectChanged) interviewDocument = null;
   homeView.classList.add("hidden");
   workspace.classList.remove("hidden");
-  projectName.textContent = project.source.original_name;
+  projectName.textContent = project.display_name || project.source.original_name;
   projectSubtitle.textContent = `${formatDuration(project.source.duration_seconds)} source · ${project.source.has_audio ? "source audio detected" : "no source audio"} · everything is saved locally`;
   renderOperationState(project);
   const previewReady = project.completed_stages.includes("preview");

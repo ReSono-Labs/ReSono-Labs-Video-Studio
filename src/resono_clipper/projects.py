@@ -6,6 +6,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -155,6 +156,44 @@ class ProjectStore:
                 # A partial or manually damaged folder is not a resume option.
                 continue
         return sorted(projects, key=lambda project: project.updated_at, reverse=True)
+
+    def rename_project(self, project_id: str, display_name: str) -> ProjectState:
+        """Change only the local project label while preserving source metadata."""
+
+        with self._lock:
+            project = self.load(project_id)
+            self._require_idle_project(project)
+            project.display_name = display_name
+            self.save(project)
+            return project
+
+    def delete_project(self, project_id: str) -> None:
+        """Delete exactly one validated project's local work and output directories."""
+
+        with self._lock:
+            project = self.load(project_id)
+            self._require_idle_project(project)
+            project_dir = self.project_dir(project_id)
+            output_root = self._settings.output_dir.resolve()
+            output_dir = (output_root / project_id).resolve()
+            try:
+                output_dir.relative_to(output_root)
+            except ValueError as error:
+                raise ProjectStateError("Project output path could not be resolved safely.") from error
+            try:
+                if output_dir.exists():
+                    shutil.rmtree(output_dir)
+                shutil.rmtree(project_dir)
+            except OSError as error:
+                raise ProjectStateError("Project files could not be deleted safely.") from error
+
+    @staticmethod
+    def _require_idle_project(project: ProjectState) -> None:
+        operation = project.active_operation
+        if project.status in {ProjectStatus.ANALYZING, ProjectStatus.RENDERING} or (
+            operation is not None and not operation.retryable
+        ):
+            raise ProjectStateError("Wait for the active local operation to finish before changing this project.")
 
     def recover_interrupted_projects(self) -> list[str]:
         """Make incomplete background work visibly retryable after a server restart."""

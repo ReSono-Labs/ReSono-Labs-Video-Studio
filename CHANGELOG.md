@@ -2,6 +2,12 @@
 
 This file records user-visible changes to ReSono Labs Video Studio. Runtime projects, uploaded sources, generated media, API keys, and local environment files are never part of a release.
 
+## 2026-07-28 — Compact project management
+
+- Added a compact per-project menu for renaming a local project or deleting it after confirmation.
+- Project rename preserves the original source filename and media bytes.
+- Project deletion removes only the selected project's local work and output directories and is blocked while processing is active.
+
 ## 2026-07-28 — Review recovery and local finished-output access
 
 - Added `Resolve with Gemini` to failed result cards so a saved failed plan can be corrected from `Review & export` with its original brief, exact failure, rejected plan, and bounded source-video context.

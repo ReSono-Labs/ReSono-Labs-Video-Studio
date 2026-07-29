@@ -1431,6 +1431,7 @@ class ProjectState(BaseModel):
 
     schema_version: int = Field(default=1, ge=1)
     id: str = Field(pattern=r"^[a-z0-9]{12}$")
+    display_name: str | None = Field(default=None, max_length=100)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
     state_revision: int = Field(default=0, ge=0)
@@ -1448,6 +1449,16 @@ class ProjectState(BaseModel):
     warnings: list[str] = Field(default_factory=list)
     error: str | None = None
     completed_stages: list[Stage] = Field(default_factory=list)
+
+    @field_validator("display_name")
+    @classmethod
+    def validate_display_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("project display name cannot be blank")
+        return normalized
 
     @field_validator("warnings")
     @classmethod
@@ -1470,6 +1481,7 @@ class ProjectSummary(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     id: str = Field(pattern=r"^[a-z0-9]{12}$")
+    display_name: str = Field(min_length=1, max_length=100)
     source_name: str = Field(min_length=1, max_length=255)
     created_at: datetime
     updated_at: datetime
@@ -1477,3 +1489,27 @@ class ProjectSummary(BaseModel):
     candidate_count: int = Field(ge=0)
     kept_candidate_count: int = Field(ge=0)
     editorial_candidate_count: int = Field(ge=0)
+
+
+class ProjectRenameInput(BaseModel):
+    """A local display-name change; source metadata remains immutable."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=1, max_length=100)
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, value: str) -> str:
+        normalized = " ".join(value.split())
+        if not normalized:
+            raise ValueError("project name cannot be blank")
+        return normalized
+
+
+class ProjectDeleteInput(BaseModel):
+    """Explicit confirmation for deleting one resolved local project."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirmed: bool

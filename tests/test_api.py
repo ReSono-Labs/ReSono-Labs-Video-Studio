@@ -50,6 +50,9 @@ def test_index_serves_the_local_page(settings) -> None:
     assert "editorial/narration/resolve-failure" in script.text
     assert "Open finished video folder" in script.text
     assert "Download finished video" not in script.text
+    assert "Rename this project" in script.text
+    assert "Delete project" in script.text
+    assert "This cannot be undone." in script.text
 
 
 def test_analyze_rejects_a_planning_interview_that_is_not_ready(settings) -> None:
@@ -86,6 +89,7 @@ def test_project_home_lists_safe_local_summaries(settings) -> None:
     assert response.json() == [
         {
             "id": project_id,
+            "display_name": "Saved walkthrough.mp4",
             "source_name": "Saved walkthrough.mp4",
             "created_at": project.created_at.isoformat().replace("+00:00", "Z"),
             "updated_at": project.updated_at.isoformat().replace("+00:00", "Z"),
@@ -95,6 +99,110 @@ def test_project_home_lists_safe_local_summaries(settings) -> None:
             "editorial_candidate_count": 0,
         }
     ]
+
+
+def test_project_rename_persists_a_separate_display_name(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    project = project_state(project_id)
+    original_source_name = project.source.original_name
+    source_path = project_dir / project.source.working_path
+    source_path.write_bytes(b"source bytes")
+    store.save(project)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.patch(
+            f"/api/projects/{project_id}",
+            json={"name": "  Product   Demo  "},
+        )
+        summary = client.get("/api/projects").json()[0]
+
+    assert response.status_code == 200
+    assert response.json()["display_name"] == "Product Demo"
+    assert response.json()["source"]["original_name"] == original_source_name
+    assert summary["display_name"] == "Product Demo"
+    assert summary["source_name"] == original_source_name
+    assert source_path.read_bytes() == b"source bytes"
+
+
+def test_project_delete_requires_confirmation_and_removes_only_target_files(settings) -> None:
+    store = ProjectStore(settings)
+    target_id, target_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    other_id, other_dir = store.create_project_directory(id_factory=lambda: "abcdef123457")
+    store.save(project_state(target_id))
+    store.save(project_state(other_id))
+    (target_dir / "source.mp4").write_bytes(b"target")
+    (other_dir / "source.mp4").write_bytes(b"other")
+    target_output = settings.output_dir / target_id
+    other_output = settings.output_dir / other_id
+    target_output.mkdir(parents=True)
+    other_output.mkdir(parents=True)
+    (target_output / "final.mp4").write_bytes(b"target output")
+    (other_output / "final.mp4").write_bytes(b"other output")
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        rejected = client.request(
+            "DELETE",
+            f"/api/projects/{target_id}",
+            json={"confirmed": False},
+        )
+        assert rejected.status_code == 400
+        assert target_dir.is_dir()
+        assert target_output.is_dir()
+        deleted = client.request(
+            "DELETE",
+            f"/api/projects/{target_id}",
+            json={"confirmed": True},
+        )
+        remaining = client.get("/api/projects").json()
+
+    assert target_dir.is_dir() is False
+    assert target_output.exists() is False
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True}
+    assert [project["id"] for project in remaining] == [other_id]
+    assert other_dir.is_dir()
+    assert other_output.is_dir()
+
+
+def test_project_management_rejects_active_work_and_caller_paths(settings) -> None:
+    store = ProjectStore(settings)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        project_id, project_dir = store.create_project_directory(id_factory=lambda: "abcdef123456")
+        project = project_state(project_id)
+        project.status = ProjectStatus.ANALYZING
+        project.active_stage = Stage.SELECTION
+        project.active_operation = ActiveOperation(
+            id="c" * 12,
+            kind=OperationKind.ANALYSIS,
+            stage=Stage.SELECTION,
+            milestone="Gemini is analyzing the source",
+        )
+        store.save(project)
+        rename = client.patch(
+            f"/api/projects/{project_id}",
+            json={"name": "Should not change"},
+        )
+        deletion = client.request(
+            "DELETE",
+            f"/api/projects/{project_id}",
+            json={"confirmed": True},
+        )
+        caller_path = client.request(
+            "DELETE",
+            f"/api/projects/{project_id}",
+            json={"confirmed": True, "path": "/tmp/not-allowed"},
+        )
+
+    assert rename.status_code == 409
+    assert deletion.status_code == 409
+    assert caller_path.status_code == 422
+    assert store.load(project_id).display_name is None
+    assert project_dir.is_dir()
 
 
 def test_finished_output_folder_action_uses_only_the_fixed_project_directory(settings) -> None:

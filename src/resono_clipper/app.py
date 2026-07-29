@@ -40,6 +40,8 @@ from .models import (
     OperationKind,
     ProviderFailureCategory,
     ProviderFailureRecord,
+    ProjectDeleteInput,
+    ProjectRenameInput,
     ProjectSummary,
     ProjectState,
     ProjectStatus,
@@ -172,6 +174,41 @@ def create_app(
             return resolved_store.load(project_id)
         except (ProjectNotFoundError, ProjectStateError) as error:
             raise HTTPException(status_code=404, detail="Project was not found.") from error
+
+    @app.patch("/api/projects/{project_id}", response_model=ProjectState)
+    def rename_project(project_id: str, rename: ProjectRenameInput) -> ProjectState:
+        if not operation_lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for the active local operation to finish before renaming a project.",
+            )
+        try:
+            return resolved_store.rename_project(project_id, rename.name)
+        except ProjectNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        except ProjectStateError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        finally:
+            operation_lock.release()
+
+    @app.delete("/api/projects/{project_id}")
+    def delete_project(project_id: str, deletion: ProjectDeleteInput) -> dict[str, bool]:
+        if not deletion.confirmed:
+            raise HTTPException(status_code=400, detail="Confirm project deletion before continuing.")
+        if not operation_lock.acquire(blocking=False):
+            raise HTTPException(
+                status_code=409,
+                detail="Wait for the active local operation to finish before deleting a project.",
+            )
+        try:
+            resolved_store.delete_project(project_id)
+            return {"deleted": True}
+        except ProjectNotFoundError as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        except ProjectStateError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
+        finally:
+            operation_lock.release()
 
     @app.get("/api/projects/{project_id}/interview", response_model=InterviewDocument)
     def get_interview(project_id: str) -> InterviewDocument:
@@ -1494,6 +1531,7 @@ def _project_summary(project: ProjectState) -> ProjectSummary:
     editorial_count = len(project.editorial.selected_candidate_ids) if project.editorial is not None else 0
     return ProjectSummary(
         id=project.id,
+        display_name=project.display_name or project.source.original_name,
         source_name=project.source.original_name,
         created_at=project.created_at,
         updated_at=project.updated_at,
