@@ -35,6 +35,12 @@ With explicit user approval recorded in `PROGRESS.md`, implementation may contin
 
 This exception is narrow: it does not mark Phase 3 fully complete, does not permit a claim that Gemini selection was verified, and does not permit fixture candidates to become a production fallback. The real Gemini test and full real-source acceptance remain mandatory before Phase 6 can pass.
 
+### Approved Failed-Draft Review Correction
+
+With the user's explicit approval on 2026-07-28, a narration plan that exhausts its automatic local-gate corrections remains resolvable from `Review & export`. The clip-specific action follows the existing reviewed-draft revision pattern: retain the failed plan and exact failure, reconstruct the saved brief/direction and bounded source context, request a complete Gemini replacement, re-run deterministic and direct-video validation, and save only a passing new draft. It does not navigate back to setup, discard the failed record, bypass validation, add a second queue, or start parallel work.
+
+That resolution must use the existing durable `active_operation` record to expose truthful milestones for Gemini work, validation, TTS generation, and local rendering. Browser polling reads those saved milestones; it must not infer progress from elapsed time or present all narration work as local rendering.
+
 ## Phase 0 — Governing Documents
 
 Goal: establish sufficient instructions to build without relying on conversation history.
@@ -607,7 +613,7 @@ This user-approved correction replaces the confusing direction/create loop witho
 
 Exit checks for 10D:
 
-- A new project can save a planning conversation, continue without a hard readiness gate, analyze with the saved strategy, apply one direction to all kept clips, create drafts sequentially, leave, reopen, and land on a truthful results overview.
+- A new project can save a planning conversation, analyze after the saved interview is marked ready, apply one direction to all kept clips, create drafts sequentially, leave, reopen, and land on a truthful results overview.
 - A planning turn can inspect an explicitly supplied public URL and perform explicitly enabled current-web research with visible saved citations.
 - One analysis action reaches reviewable suggestions without additional stage-start clicks, and a temporary poll failure does not stop truthful updates or create a duplicate job.
 - “I don't know” produces useful outcome guidance and one next question rather than an error or a generic questionnaire.
@@ -624,6 +630,23 @@ Mandatory phase gate:
 - [ ] Reread `EDITORIAL_PHASE_TWO.md`
 - [ ] Reread all prior completion/context notes in `PROGRESS.md`
 - [ ] Record a no-drift Context Recheck
+
+### User-Approved Planning Readiness and Zero-Result Recovery Correction — 2026-07-28
+
+The user explicitly required both corrections after a real analysis started before the planning conversation was ready, returned zero moments, and left Step 2 blank.
+
+- [ ] Disable `Analyze source video` until the persisted interview has `ready: true`; readiness must not require a fixed number of turns and “I don't know” remains valid.
+- [ ] Enforce the same readiness rule at the server endpoint so a direct or stale-browser request cannot bypass the page.
+- [ ] Keep a zero-candidate Gemini response valid and preserve its explanation, but render that explanation instead of an empty Step 2.
+- [ ] Add deterministic API/static behavior coverage for premature rejection, ready-plan analysis, and zero-result presentation.
+- [ ] Back up the affected ignored local project state and reset only its zero-result selection/preview completion, preserving source bytes, transcript, request, and completed interview.
+
+Exit checks:
+
+- Analysis cannot start before the saved interview is ready and starts normally afterward.
+- A valid zero-candidate result is visible and understandable rather than blank.
+- Resetting the affected project does not change its source hash or rerun/delete its completed transcription.
+- No dependency, service, screen, provider, renderer behavior, or unrelated workflow changes.
 
 ### User-Approved Duration-Agnostic Gemini Correction — 2026-07-28
 

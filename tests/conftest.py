@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from resono_clipper.config import Settings
-from resono_clipper.models import ProjectState, SourceInfo
+from resono_clipper.models import InterviewDocument, ProjectState, SourceInfo
 
 
 @pytest.fixture
@@ -39,3 +39,10 @@ def source_info() -> SourceInfo:
 
 def project_state(project_id: str = "abcdef123456") -> ProjectState:
     return ProjectState(id=project_id, source=source_info())
+
+
+class ReadyInterviewService:
+    """Minimal ready planning seam for tests that exercise later analysis stages."""
+
+    def load(self, _project_id: str) -> InterviewDocument:
+        return InterviewDocument(ready=True)

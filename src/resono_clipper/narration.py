@@ -238,6 +238,7 @@ class GeminiNarrationDirector(Protocol):
         self,
         previous_interaction_id: str,
         prompt: str,
+        video_requests: tuple[NarrationVideoWindowRequest, ...] = (),
     ) -> NarrationCorrectionResult:
         """Continue the active Gemini planning session after one local gate failure."""
 
@@ -642,23 +643,33 @@ class GeminiFileNarrationDirector:
             interaction_id=_interaction_id(interaction),
         )
 
-    def correct(self, previous_interaction_id: str, prompt: str) -> NarrationCorrectionResult:
+    def correct(
+        self,
+        previous_interaction_id: str,
+        prompt: str,
+        video_requests: tuple[NarrationVideoWindowRequest, ...] = (),
+    ) -> NarrationCorrectionResult:
         """Ask Gemini to explain and fix one measured failure from explicit local context."""
 
         client = self._create_client()
-        options: dict[str, object] = {
-            "model": self._model_name,
-            "input": [{"type": "text", "text": prompt}],
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": narration_correction_response_schema(),
-            },
-            "generation_config": {"thinking_level": "high"},
-        }
-        if previous_interaction_id:
-            options["previous_interaction_id"] = previous_interaction_id
+        remotes: list[object] = []
         try:
+            for request in video_requests:
+                remotes.append(self._wait_until_active(client, client.files.upload(file=request.proxy_path)))
+            inputs = [self._video_part(remote) for remote in remotes]
+            inputs.append({"type": "text", "text": prompt})
+            options: dict[str, object] = {
+                "model": self._model_name,
+                "input": inputs,
+                "response_format": {
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": narration_correction_response_schema(),
+                },
+                "generation_config": {"thinking_level": "high"},
+            }
+            if previous_interaction_id:
+                options["previous_interaction_id"] = previous_interaction_id
             interaction = client.interactions.create(**options)
             raw_text = getattr(interaction, "output_text", None)
             if not isinstance(raw_text, str) or not raw_text.strip():
@@ -683,6 +694,9 @@ class GeminiFileNarrationDirector:
         except Exception as error:
             logger.exception("Gemini narration self-correction failed")
             raise NarrationError(_provider_failure_message(error, "correct the narration plan")) from error
+        finally:
+            for remote in remotes:
+                self._delete_remote_file(client, remote)
 
     def _create_client(self) -> object:
         factory = self._client_factory
@@ -872,7 +886,15 @@ class NarrationService:
         self._store.save(project)
         return project, True
 
-    def run_started(self, project_id: str, candidate_id: str, request: NarrationRequest) -> ProjectState:
+    def run_started(
+        self,
+        project_id: str,
+        candidate_id: str,
+        request: NarrationRequest,
+        *,
+        resolve_failed_plan: bool = False,
+        progress: Callable[[str], None] | None = None,
+    ) -> ProjectState:
         try:
             api_key = _gemini_api_key()
             project, history, version = self._inputs(project_id, candidate_id)
@@ -897,24 +919,55 @@ class NarrationService:
             initial_prompt = build_narration_prompt(
                 project, version, history, brief, request, words, manifest, use_current_research
             )
-            plan_result = director.plan(
-                manifest,
-                frame_paths,
-                initial_prompt,
-                use_current_research,
-                video_requests,
-            )
             draft_id = _next_draft_id(version)
             correction_path = narration_correction_record_path(project_dir, version.id, draft_id)
-            correction_audit: list[dict[str, object]] = []
-            grounding_audit: list[dict[str, object]] = list(plan_result.grounding_audit)
+            correction_audit: list[dict[str, object]]
+            grounding_audit: list[dict[str, object]]
+            failed_attempt_prompt: str | None = None
+            if resolve_failed_plan:
+                if progress is not None:
+                    progress("Checking the saved plan against bounded source video")
+                (
+                    plan_result,
+                    correction_audit,
+                    grounding_audit,
+                    failed_attempt_prompt,
+                ) = _load_failed_narration_resolution(correction_path, draft_id)
+                verification, grounding_failures = director.verify(plan_result.plan, video_requests)
+                grounding_audit.extend(verification)
+                plan_result = NarrationPlanResult(
+                    plan=plan_result.plan,
+                    grounding_audit=verification,
+                    grounding_failures=grounding_failures,
+                )
+            else:
+                plan_result = director.plan(
+                    manifest,
+                    frame_paths,
+                    initial_prompt,
+                    use_current_research,
+                    video_requests,
+                )
+                correction_audit = []
+                grounding_audit = list(plan_result.grounding_audit)
             tts_cache: dict[tuple[str, str, str], TTSResult] = {}
             tts_budget = TTSRequestBudget()
+            corrections_this_run = 0
 
             def self_correct_after_gate(error: NarrationError) -> NarrationPlanResult:
                 """Send explicit local context, save the lesson, and return a revised plan."""
 
-                if len(correction_audit) >= MAX_PLAN_SELF_CORRECTIONS:
+                nonlocal corrections_this_run
+                rejected = {
+                    "plan_attempt": len(correction_audit) + 1,
+                    "resolution_run": resolve_failed_plan,
+                    "local_gate_failure": str(error),
+                    "rejected_plan": plan_result.plan.model_dump(mode="json"),
+                }
+                if isinstance(error, NarrationPacingGateError) and error.measurements:
+                    rejected["timing_measurements"] = error.measurements
+                correction_audit.append(rejected)
+                if corrections_this_run >= MAX_PLAN_SELF_CORRECTIONS:
                     _write_narration_correction_record(
                         correction_path,
                         draft_id,
@@ -926,14 +979,6 @@ class NarrationService:
                         "Gemini could not pass the narration gate after two self-corrections. "
                         "Its saved learning record explains each failure. Nothing was rendered."
                     )
-                rejected = {
-                    "plan_attempt": len(correction_audit) + 1,
-                    "local_gate_failure": str(error),
-                    "rejected_plan": plan_result.plan.model_dump(mode="json"),
-                }
-                if isinstance(error, NarrationPacingGateError) and error.measurements:
-                    rejected["timing_measurements"] = error.measurements
-                correction_audit.append(rejected)
                 _write_narration_correction_record(
                     correction_path,
                     draft_id,
@@ -941,17 +986,30 @@ class NarrationService:
                     correction_audit,
                     outcome="awaiting_gemini_self_correction",
                 )
+                if progress is not None:
+                    progress("Resolving the exact failure with Gemini")
                 correction = director.correct(
                     "",
                     build_narration_correction_prompt(
                         str(error),
-                        len(correction_audit),
+                        corrections_this_run + 1,
                         plan_result.plan,
+                        initial_prompt=initial_prompt,
+                        failed_attempt_prompt=failed_attempt_prompt,
+                        timing_measurements=(
+                            error.measurements
+                            if isinstance(error, NarrationPacingGateError)
+                            else None
+                        ),
                     ),
+                    video_requests,
                 )
+                corrections_this_run += 1
                 rejected["gemini_failure_explanation"] = correction.failure_explanation
                 rejected["reusable_prompt_instruction"] = correction.reusable_prompt_instruction
                 rejected["revised_plan"] = correction.plan.model_dump(mode="json")
+                if progress is not None:
+                    progress("Validating Gemini's replacement against the source video")
                 verification, grounding_failures = director.verify(correction.plan, video_requests)
                 grounding_audit.extend(verification)
                 _write_narration_correction_record(
@@ -989,6 +1047,8 @@ class NarrationService:
                 except NarrationError as error:
                     plan_result = self_correct_after_gate(error)
                     continue
+                if progress is not None:
+                    progress("Generating the narration audio")
                 tts = self._tts_factory(api_key, self._settings.gemini_tts_model)
                 try:
                     timed_plan, combined_pcm, tts_results = _synthesize_timed_beats(
@@ -1068,6 +1128,8 @@ class NarrationService:
                     )
                 }
             )
+            if progress is not None:
+                progress("Rendering the review video locally")
             self._render_preview(project, source_path, version, brief.audio_policy, draft, narration_words)
             self._append_draft(project, history, version, draft)
             if plan_result.deletion_warning:
@@ -1984,14 +2046,37 @@ def build_narration_correction_prompt(
     local_gate_failure: str,
     correction_number: int,
     rejected_plan: NarrationPlan,
+    *,
+    initial_prompt: str,
+    failed_attempt_prompt: str | None = None,
+    timing_measurements: list[dict[str, object]] | None = None,
 ) -> str:
     """Build a self-contained correction request from durable local state."""
 
-    return "\n".join(
+    parts = [
+        "This is a stateless correction of a narration plan that did not pass a deterministic local gate.",
+        "The attached bounded source-video windows are the authoritative visual context. Review them in order.",
+        "The complete original task, saved brief, creative direction, source identity, timing rules, and unchanged constraints follow:",
+        initial_prompt,
+        "Exact local gate failure: " + local_gate_failure,
+    ]
+    if failed_attempt_prompt and failed_attempt_prompt != initial_prompt:
+        parts.extend(
+            [
+                "Original complete task context saved with the failed attempt:",
+                failed_attempt_prompt,
+            ]
+        )
+    if timing_measurements:
+        parts.extend(
+            [
+                "Exact sanitized local timing measurements:",
+                json.dumps(timing_measurements, ensure_ascii=False),
+            ]
+        )
+    parts.extend(
         [
-            "This is a stateless correction of a narration plan that did not pass a deterministic local gate.",
-            "Local gate failure: " + local_gate_failure,
-            f"This is correction {correction_number} of {MAX_PLAN_SELF_CORRECTIONS}. Do not repeat the failed choice.",
+            f"This is correction {correction_number} of {MAX_PLAN_SELF_CORRECTIONS} in this user-started resolution run. Do not repeat the failed choice.",
             "Rejected structured plan:",
             rejected_plan.model_dump_json(),
             "Return only JSON matching the correction schema. Do not reveal chain-of-thought or hidden reasoning.",
@@ -2001,6 +2086,47 @@ def build_narration_correction_prompt(
             "Do not invoke web research and do not assume access to an earlier provider interaction.",
         ]
     )
+    return "\n".join(parts)
+
+
+def _load_failed_narration_resolution(
+    path: Path,
+    draft_id: str,
+) -> tuple[NarrationPlanResult, list[dict[str, object]], list[dict[str, object]], str]:
+    """Restore the last rejected/revised plan as a durable review-screen revision input."""
+
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError) as error:
+        raise NarrationError(
+            "The failed draft does not have a usable saved resolution record. Create a new draft instead."
+        ) from error
+    if (
+        not isinstance(value, dict)
+        or value.get("draft_id") != draft_id
+        or not isinstance(value.get("initial_prompt"), str)
+        or not isinstance(value.get("attempts"), list)
+        or not value["attempts"]
+    ):
+        raise NarrationError(
+            "The failed draft does not have a usable saved resolution record. Create a new draft instead."
+        )
+    attempts = [dict(item) for item in value["attempts"] if isinstance(item, dict)]
+    if not attempts:
+        raise NarrationError(
+            "The failed draft does not have a usable saved resolution record. Create a new draft instead."
+        )
+    last = attempts[-1]
+    raw_plan = last.get("revised_plan") or last.get("rejected_plan")
+    try:
+        plan = NarrationPlan.model_validate(raw_plan)
+    except ValidationError as error:
+        raise NarrationError(
+            "The failed draft's saved plan is invalid. Create a new draft instead."
+        ) from error
+    grounding = value.get("grounding_audit")
+    grounding_audit = [dict(item) for item in grounding if isinstance(item, dict)] if isinstance(grounding, list) else []
+    return NarrationPlanResult(plan=plan), attempts, grounding_audit, value["initial_prompt"]
 
 
 def _write_narration_correction_record(

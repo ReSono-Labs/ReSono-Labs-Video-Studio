@@ -51,7 +51,7 @@ from resono_clipper.render import (
 from resono_clipper.review import CandidateReviewService, ReviewError
 from resono_clipper.transcribe import transcript_path
 
-from .conftest import project_state, source_info
+from .conftest import ReadyInterviewService, project_state, source_info
 
 
 def _candidate(mode: FramingMode | None = None) -> ClipCandidate:
@@ -692,6 +692,7 @@ def test_analyze_endpoint_runs_pending_local_preview_after_selection(settings) -
         store=store,
         startup_validator=lambda _settings: None,
         preview_service=preview_service,
+        interview_service=ReadyInterviewService(),
     )
 
     with TestClient(app) as client:

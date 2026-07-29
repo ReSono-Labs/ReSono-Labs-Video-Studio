@@ -12,6 +12,12 @@ The user explicitly approved an expansion on 2026-07-23: Gemini must become a bo
 
 The user explicitly approved a workflow correction on 2026-07-27. Before analysis, the project must offer a short, saved Gemini planning conversation that asks only for information needed to reach the user's outcome. It must accept “I don't know,” recommend a sensible direction from a small research-backed outcome library, and never require a fixed interview length. The resulting local strategy brief must guide clip selection and later creative direction. A project has one shared direction by default, optional per-clip overrides, one sequential `Create drafts` action, clip-specific progress, and a clear results overview. This correction simplifies the interface around the existing validated Gemini, local-render, review, and export pipeline; it does not replace or bypass that pipeline.
 
+The user explicitly corrected that planning gate on 2026-07-28 after a source analysis completed before the planning conversation was ready and returned no candidate moments. `Analyze source video` must remain disabled until the persisted interview record is marked ready, and the server must independently reject a premature analysis request. Readiness is determined by the saved adaptive conversation, not by a fixed number of turns or a required answer format; “I don't know” remains valid and Gemini may mark the brief ready after the smallest useful exchange.
+
+The user explicitly approved failed-draft resolution on 2026-07-28. When a narration draft fails a deterministic local gate, `Review & export` must offer a clip-specific resolution action in the same place and interaction pattern as the existing post-draft `Make edits` flow. It must not send the user back to draft setup or silently restart from an empty plan. The action sends Gemini the saved brief and creative direction, bounded source-video context, rejected complete plan, exact local failure and measurements, and unchanged validation rules; Gemini returns a complete replacement plan that is revalidated and directly checked against the bounded source before a new draft is saved. The failed attempt and learning record remain durable. A provider interruption leaves the same resolution action retryable.
+
+The user explicitly approved progress tracking for that resolution flow on 2026-07-28. While it runs, the existing project header must show the current durable milestone—Gemini resolution, replacement validation, narration generation, or local preview rendering—instead of labeling the entire operation `Rendering locally`. The milestone must survive refresh through the existing local active-operation record and must not add another process, page, queue, or provider action.
+
 The default presentation is `Assisted`: Gemini guides a non-creative user in plain language and the interface shows only the next useful action. A project may explicitly switch to `Advanced` to reveal precise direction, voice, research, timing, and visual-only controls for an experienced user or agency. Gemini may suggest that switch when the user's instructions show production expertise, but it must not change modes without the user choosing it. Both modes use the same validated backend and quality requirements.
 
 The user explicitly approved the complete workflow cleanup on 2026-07-27, including planning-time web research and TTS voice controls. Planning may use Gemini Google Search and URL Context only when the user enables research or supplies/asks to inspect a public URL. Returned citations are saved locally with the plan. Assisted mode may recommend one allow-listed built-in voice; Advanced mode may let the user select an allow-listed voice and delivery direction. Voice cloning, arbitrary uploaded voices, automatic narration, uncited current-web claims, and open-ended provider tools remain prohibited.
@@ -70,7 +76,7 @@ Project home
 Plan the outcome
   saved Gemini conversation
   → answer only what is useful / ask Gemini to recommend
-  → continue at any time with the current saved brief
+  → analyze after the saved plan is marked ready
   ↓
 Phase 1 — Analyze and review suggestions
   one suggested short at a time
@@ -83,6 +89,7 @@ Phase 2 — Direct and create
   → optional per-clip overrides
   → one Create drafts action processes kept clips sequentially
   → results overview shows each clip's own state and next action
+  → a failed draft is resolved from this results overview with its saved issue and context, without returning to setup
   → request a precise change only after reviewing a draft
   → approve a reviewed draft before final export
 ```
@@ -123,7 +130,7 @@ The system may return one candidate, many candidates, or none. It must say why w
 
 - Local web interface bound to localhost
 - One small local project home that clearly separates `New video` from resuming a saved local project; it shows only project name, last activity, simple status, and an open action
-- A saved, local Gemini planning interview before analysis, with one question at a time, a visible current brief, a non-blocking continue action, and useful recommendations when the user is unsure
+- A saved, local Gemini planning interview before analysis, with one question at a time, a visible current brief, a readiness-gated analysis action, and useful recommendations when the user is unsure
 - Source-aware planning context that tells Gemini the application will analyze the already-uploaded video, along with its filename, duration, audio/speech state, goal, and current workflow stage
 - Optional planning-time Gemini Google Search and URL Context with locally saved citations and a visible research disclosure
 - A project-level `Assisted`/`Advanced` presentation choice; assisted is the default, advanced controls stay logically hidden until explicitly enabled, and changing presentation does not change saved media or bypass validation
@@ -213,7 +220,7 @@ Out-of-scope ideas may be recorded in `PROGRESS.md`. They may not be implemented
 7. There is one caption typography treatment and two framing modes: stable tracked crop or safe blurred fit. Gemini may choose the documented timing/choreography for a source-grounded caption phrase; it cannot invent arbitrary visual effects or code.
 8. The editorial phase uses a simple timestamped-note list, not a timeline editor. Gemini can direct a fixed local tool registry through structured function calls; it never receives raw FFmpeg arguments, a shell, the desktop, or filesystem paths.
 9. No infrastructure is added for hypothetical future users.
-10. The planning interview is advisory, not a hard gate. It asks one useful question at a time and stores its transcript and structured brief locally. Gemini remote chat state is not durable project memory.
+10. The planning interview is a readiness gate for the first source analysis, but it has no fixed turn count or required answer format. It asks one useful question at a time, accepts uncertainty, and stores its transcript and structured brief locally. Gemini remote chat state is not durable project memory.
 11. Draft creation remains one operation at a time. A project-level action may process several kept clips only by running the existing candidate workflow sequentially.
 
 ## Explainable Selection Standard

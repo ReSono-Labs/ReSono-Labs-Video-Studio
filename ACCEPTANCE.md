@@ -9,16 +9,22 @@
 - [ ] An explicitly supplied public URL can be inspected with URL Context and explicitly enabled current-web planning can use Google Search; displayed findings retain dated local citations.
 - [ ] The visible current plan is reconciled after each successful conversation turn or clearly states that the chat was saved without changing the plan.
 - [ ] The local interview transcript and structured brief survive restart; no provider interaction/session ID is stored.
+- [ ] `Analyze source video` is disabled until the persisted interview is ready, and a direct premature API request is rejected without starting an operation.
 - [ ] Assisted mode is the default. Advanced controls remain hidden until the user enables them, including when Gemini recommends the switch.
 - [ ] Assisted mode can use a recommended allow-listed built-in voice; Advanced can select only from that allow-list and bounded delivery guidance. No cloning or uploaded voice is accepted.
 - [ ] Clip analysis receives the saved strategy and does not impose a six-candidate quota.
 - [ ] One analysis action runs every unfinished analysis stage in order, persists completed work, shows exact progress, and opens clip review when previews are ready.
+- [ ] A zero-candidate result displays Gemini's saved insufficient-material explanation and does not leave Step 2 blank.
 - [ ] A transient browser polling failure is visible and recovers with bounded backoff without duplicate work.
 - [ ] One shared direction can be used for every kept clip, while a user may choose an individual override for one clip.
 - [ ] One `Create drafts` action auto-saves direction and runs kept clips sequentially under the one-operation lock.
 - [ ] The draft queue and each clip's state survive browser refresh/restart in local JSON; browser memory is not the queue's source of truth.
 - [ ] Every kept clip shows its own truthful state and next action. A draft on one clip never labels another clip `Draft ready`.
 - [ ] Reopening a project with drafts lands on the results overview; clicking creation for an already completed clip is not the primary next action.
+- [ ] A failed narration draft offers a clip-specific `Resolve with Gemini` action on `Review & export`, follows the same stay-in-review interaction pattern as `Make edits`, and never requires returning to draft setup.
+- [ ] Failed-draft resolution sends the saved brief/direction, bounded source-video context, rejected complete plan, exact local failure/measurements, and unchanged constraints; it saves a new draft only after deterministic and direct-video validation.
+- [ ] A resolution provider interruption preserves the failed plan and learning record and leaves the same review-screen action retryable without silently starting a fresh plan.
+- [ ] During failed-draft resolution, the project header displays a refresh-safe durable milestone for Gemini resolution, replacement validation, narration generation, or local preview rendering; it does not call every stage `Rendering locally`.
 - [ ] Precise timing/visual correction controls appear only after the user requests changes on a result.
 - [ ] Normal timed narration makes one initial TTS call per validated semantic speech segment, reuses cached unchanged segment audio, and stops before exceeding the visible work-unit correction budget.
 - [ ] A Gemini failure displays and persists only safe operation/model/status/quota/retry detail and never a key, prompt, payload, raw response, or provider reasoning.
@@ -156,6 +162,7 @@ Implementation may use fake Gemini candidates to build and test later determinis
 - More-than-60% overlap deduplication
 - Overall score computed locally
 - Zero-candidate result with explanation
+- Premature analysis rejected until the saved interview is ready; ready interview permits the unchanged analysis chain
 
 ### Framing and Captions
 

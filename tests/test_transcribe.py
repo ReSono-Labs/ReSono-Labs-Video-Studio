@@ -23,7 +23,7 @@ from resono_clipper.transcribe import (
     transcript_path,
 )
 
-from .conftest import project_state, source_info
+from .conftest import ReadyInterviewService, project_state, source_info
 
 
 class FakeTranscriber:
@@ -364,6 +364,7 @@ def test_analyze_endpoint_runs_local_transcription_in_background(settings, monke
         transcription_service=service,
         selection_service=CompletingSelection(),
         preview_service=CompletingPreview(),
+        interview_service=ReadyInterviewService(),
     )
 
     with TestClient(app) as client:

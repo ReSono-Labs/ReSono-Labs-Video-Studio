@@ -102,6 +102,7 @@ Do not put a TTS, image-generation, or video-generation model in `RESONO_GEMINI_
 Projects
   → choose a file and write an optional starting goal
   → 1. Plan: saved Gemini planning conversation
+  → Analyze becomes available when the saved plan is ready
   → local speech check and word-timestamp transcription when speech exists
   → reduced analysis copy sent to Gemini for source-specific clip selection
   → local boundary correction, framing, captions, and previews
@@ -230,6 +231,8 @@ In Advanced mode, `Use these settings only for this selected moment` creates a l
 `Review & export` is the clear home for newly created videos. Every selected source moment has its own status, and `Open generated draft` opens a separate detail view. The results screen does not show setup controls or raw-source decisions.
 
 Statuses name the exact state of that one video: `Not created`, `Waiting to create`, `Creating draft`, `Draft ready to review`, `Draft failed`, or `Final video ready`. One draft never changes the state shown for another.
+
+When a draft fails its narration gates, a prominent full-card `Resolve with Gemini` action appears on that result. Like the later `Request changes` flow, it stays in `Review & export`, preserves the failed attempt, and starts only when clicked. Gemini receives the saved brief and direction, the rejected complete plan, the exact local failure and measurements, and fresh bounded source-video evidence. A replacement becomes a draft only after the same deterministic and direct-video checks pass; a provider interruption leaves the action retryable. While it runs, the project header reports the persisted current milestone—Gemini resolution, validation, narration generation, or local rendering—rather than calling every stage rendering.
 
 A generated-draft detail contains the exact narration script, voice, duration, audio, rendered video, timing details, any saved self-correction lesson, and optional one-time screenshot quality review.
 

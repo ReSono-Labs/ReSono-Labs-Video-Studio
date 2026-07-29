@@ -1,5 +1,155 @@
 # Progress
 
+## 2026-07-28 — Failed-draft resolution progress tracking
+
+Status: Implemented and deterministically validated; server restart intentionally deferred while the owner's final export is running.
+
+User approval: add progress tracking after the first review-screen resolution run, and correct the misleading top-level `Rendering locally` label.
+
+Exact subtask: use the existing local `active_operation` record and polling UI to report truthful resolution milestones for Gemini work, validation, narration generation, and local rendering. Preserve the completed recovered draft and all existing workflow behavior.
+
+The first live recovery completed before implementation: project `68d843433079` returned to `review`, its queue item became `draft_ready`, `clip-01-v1-narration-1.wav` was created, and the review MP4 completed at 2026-07-29T00:39:54Z with no error.
+
+Invariants: one process/page/operation, local JSON authority, no inferred percentage, no provider or render restart, no media mutation, no new dependency/service/queue, and no change to the validated resolution gates.
+
+Implemented:
+
+- [x] Failed-draft resolution now creates an existing-type durable `active_operation` record before its background thread starts and maintains its heartbeat.
+- [x] The narration service reports truthful saved milestones: checking the saved plan against bounded video, resolving the exact failure with Gemini, validating Gemini's replacement, generating narration audio, and rendering the review video locally.
+- [x] Existing browser polling already displays `active_operation.milestone`, so refresh resumes the exact saved label instead of falling through to generic `Rendering locally`.
+- [x] Terminal resolution updates the clip queue item and clears the active operation.
+- [x] `Resolve with Gemini` is now a primary, large, full-card-width action; its request behavior is unchanged.
+
+Evidence:
+
+- Python compilation, JavaScript syntax, and `git diff --check` passed.
+- Focused queue/narration/API suite: 41 passed.
+- Complete deterministic suite: 154 passed in 10.26 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- The queue regression holds a fake resolution open, confirms the live durable milestone and candidate identity through the API, then confirms success clears the active operation.
+- The first combined validation invocation reproduced the repository's known no-output pytest stall and was interrupted; independent focused and complete invocations passed.
+- The server was not restarted, per the owner's explicit instruction. At the final check, project `68d843433079` remained in `rendering`/`export` with no error and a growing temporary final MP4; no server or media operation was interrupted.
+
+### Failed-Draft Resolution Progress Context Recheck
+
+- [x] Confirmed the change uses the existing `ActiveOperation`, heartbeat, polling, and project header rather than adding a progress service, inferred timer, page, or queue.
+- [x] Confirmed milestone writes do not alter Gemini prompts, correction limits, TTS behavior, render commands, source media, recovered review draft, or export approval.
+- [x] Confirmed the larger action changes only presentation; the candidate-specific explicit resolution route and one-operation lock remain unchanged.
+- [x] Confirmed no dependency, process, database, framework, provider action, general editor control, or publishing behavior was added.
+
+Result: the next failed-draft resolution will expose truthful refresh-safe stages and a prominent recovery action after the owner permits an idle server restart.
+
+## 2026-07-28 — Failed-draft review resolution correction
+
+Status: Implemented, deterministically validated, and running on the idle local server.
+
+User approval: make a failed draft resolvable from `Review & export` with the same logic and flow as the post-draft `Make edits` action. Send Gemini the issue and all saved context; do not require returning to draft setup.
+
+Exact subtask:
+
+- Preserve the failed narration attempt and correction record.
+- Reconstruct the saved brief, creative direction, rejected complete plan, exact local gate failure/measurements, and bounded source-video windows.
+- Add one clip-specific resolution action to the existing results card.
+- Require the replacement to pass the existing deterministic and direct-video gates before saving a new review draft.
+- Keep provider interruption retryable under the existing one-operation lock.
+
+Invariants: one process, one page, local JSON, bounded uploads and deletion, strict schemas, source/prior-artifact preservation, Gemini-only synthetic voice, local-only execution, approval-only export, and no new dependency, queue service, editor timeline, or publishing path.
+
+Implemented:
+
+- [x] Replaced the failed result card's `Return to draft setup` action with `Resolve with Gemini`; `Not created` alone still returns to setup.
+- [x] Added one candidate-specific action inside the existing narration route family and one-operation lock. It reconstructs the saved voice, delivery, brief, shared/per-clip direction, and current bounded context without adding a queue service or page.
+- [x] Restores the latest complete revised/rejected plan from the durable correction record instead of asking Gemini to start a new plan.
+- [x] Sends the regenerated current task context and the original failed-attempt prompt, exact local gate failure, sanitized timing measurements when present, complete rejected plan, and actual bounded video windows in the correction request.
+- [x] Re-runs direct-video claim verification, deterministic plan validation, measured TTS scheduling, caption validation, and local rendering before adding a narration draft.
+- [x] Preserves earlier correction attempts across resolution runs. A provider interruption leaves the last rejected plan and issue in `awaiting_gemini_self_correction` state for another explicit click.
+- [x] Fixed terminal failure persistence: when two automatic corrections are exhausted, the final newly observed gate failure and rejected plan are appended before `correction_limit_reached` is saved.
+- [x] Keeps temporary Gemini video deletion in the correction success/failure `finally` path and preserves source/prior artifacts.
+
+Evidence:
+
+- Python compilation passed: `./.venv/bin/python -m compileall -q src tests`.
+- JavaScript syntax passed: `node --check src/resono_clipper/static/app.js`.
+- Patch validation passed: `git diff --check`.
+- Focused narration/queue/API suite: 41 passed.
+- Complete deterministic suite: 154 passed in 6.16 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- Regression coverage proves the review endpoint uses saved direction and changes a failed queue item only after success; correction includes bounded video and deletes it; the latest durable plan/context/audit restore; and the result UI exposes the new action.
+- Two combined shell invocations stalled without test output after collection and were interrupted; the identical focused and complete pytest invocations run independently completed with no repeatable test failure.
+- Restarted the idle server on the validated build. Live `/assets/app.js` contains the candidate-specific resolution route and `Resolve with Gemini`; project `68d843433079` remains `review` with no active operation, its queue item remains `failed`, and its source hash remains `3fec106bd3ee876bbe776160ae8620d421ec22f076368d6af888a28d6218be17`. No provider call was triggered.
+
+Decisions:
+
+- Treat a failed plan as a revision input, not a missing draft setup input.
+- Revalidate the saved latest plan first. This recovers a valid correction returned just before a provider interruption without needless replanning; any actual remaining failure is derived locally and sent with the complete context.
+- Give each explicit resolution run the same bounded two-correction allowance while retaining all prior attempts in one learning record.
+- Do not automatically trigger resolution. The provider call remains an explicit cost-bearing user action on the failed result.
+
+### Failed-Draft Review Resolution Context Recheck
+
+- [x] Reread `GROUNDING-BASELINE.md`, `SCOPE.md`, the active correction and prior phases in `BUILD_PLAN.md`, `EDITORIAL_PHASE_TWO.md`, and earlier completion/context evidence.
+- [x] Confirmed the correction implements the approved review/revision workflow and keeps human initiation, strict schemas, direct-video evidence, deterministic gates, local rendering, and approval-only export.
+- [x] Confirmed the failed source, candidate, rejected plans, learning record, voice/direction, and prior artifacts are preserved; a replacement is appended only after validation.
+- [x] Confirmed the one-operation lock, local JSON authority, bounded source windows, remote cleanup, Gemini-only voice, and provider retry behavior remain intact.
+- [x] Confirmed no dependency, process, page, database, external queue, framework, general agent tool, arbitrary editor, publishing action, or unrelated feature was added.
+
+Result: failed narration is now a first-class review-state revision path matching the existing `Make edits` interaction pattern, rather than a circular return to draft setup.
+
+## 2026-07-28 — Planning readiness and zero-result recovery correction
+
+Status: Implemented and deterministically validated; live server restart and browser rerun remain.
+
+User approval: disable analysis until the user has gone through the saved planning chat, fix the blank zero-candidate Step 2, and reset project `68d843433079` so its completed plan can guide a new analysis.
+
+Exact subtask:
+
+- Gate the first analysis on `InterviewDocument.ready` in both the browser and server.
+- Preserve adaptive one-question planning, uncertainty input, and no fixed turn count.
+- Render the already-saved insufficient-material explanation when Gemini validly returns zero candidates.
+- Back up and reset only the affected project's selection/boundary/framing/preview completion. Preserve its source, transcript, request, and ready interview.
+
+Build contract:
+
+- Success: a premature analysis request starts no operation; a ready interview permits the existing analysis chain; zero candidates produce a visible explanation; the reset project remains post-transcription and ready to analyze again.
+- Permitted files: `SCOPE.md`, `BUILD_PLAN.md`, `TECHNICAL_SPEC.md`, `ACCEPTANCE.md`, `README.md`, `PROGRESS.md`, the existing FastAPI analysis route, existing vanilla Step 1/2 renderer, and focused tests.
+- Invariants: one process/operation, local JSON, source preservation, strict Gemini selection, visual-only behavior, remote cleanup, candidate validation, and all later review/render/approval behavior remain unchanged.
+- Rollback: tracked changes are reviewable through Git; ignored project JSON and `analysis.json` are copied to a dated local backup before reset.
+- No new dependency, route family, page, service, provider, prompt authority, renderer treatment, database, queue, or publishing path.
+
+Implemented:
+
+- [x] `Analyze source video` stays disabled until the loaded local interview has `ready: true`; its label and explanation state why.
+- [x] `POST /api/projects/{id}/analyze` independently returns HTTP 409 before acquiring the operation lock when planning is not ready.
+- [x] A valid zero-candidate project renders `No moments found`, the saved project warnings/insufficient explanation, and a return-to-plan action instead of an empty Step 2.
+- [x] Switching projects clears any previously loaded interview before calculating readiness, so one project's ready state cannot enable another project.
+- [x] Existing ready-interview analysis tests retain the unchanged transcription→selection→preview chain.
+- [x] Project `68d843433079` was backed up under ignored local `recovery/pre-reset-20260728-planning-gate/` and reset to `ready` with completed stages `intake` and `transcription` only. Its candidate list remains empty, its interview remains ready, and only the obsolete insufficient-result warning was removed from active state.
+
+Evidence:
+
+- Focused API/interview/transcription/preview suite: 48 passed.
+- Complete verbose deterministic suite: 151 passed in 7.13 seconds; only the existing FastAPI/Starlette TestClient deprecation warning remains.
+- Python compilation, JavaScript syntax, and `git diff --check` passed.
+- The first quiet full-suite invocation reproduced the repository's previously recorded no-output stall and was interrupted; the identical verbose suite completed with no repeatable failure.
+- Reset validation: `ready ['intake', 'transcription'] 0 True`, proving project status, completed stages, candidate count, and interview readiness.
+- Source SHA-256 before and after reset: `3fec106bd3ee876bbe776160ae8620d421ec22f076368d6af888a28d6218be17`.
+- Restarted the idle localhost server onto the validated build. `GET /` returns 200; the live project API reports `ready`, `['intake', 'transcription']`, zero candidates, and no active operation; the live interview API reports `ready: true`.
+
+Decisions:
+
+- Gate on the persisted `ready` field rather than turn count, brief-field count, or browser memory.
+- Keep a zero-candidate Gemini response valid; the correction is truthful presentation, not a forced candidate or fixed local fallback.
+- Preserve the completed visual-only transcription so the rerun starts at Gemini selection and does not repeat local speech processing.
+
+### Planning Readiness and Zero-Result Recovery Context Recheck
+
+- [x] Reread `GROUNDING-BASELINE.md`, `SCOPE.md`, the active correction and every earlier phase in `BUILD_PLAN.md`, `EDITORIAL_PHASE_TWO.md`, and prior completion/context evidence in this file.
+- [x] Confirmed the user's explicit scope change replaces only the prior advisory planning gate; adaptive questions, uncertainty handling, local durable context, Gemini selection, and later creative direction remain intact.
+- [x] Confirmed the zero-result UI reports Gemini's saved decision and does not invent a candidate, fixed timestamp, transcript, caption, or local selection fallback.
+- [x] Confirmed the reset preserved the source hash, completed local transcription, request, ready interview, and recovery copies while removing only stale downstream completion.
+- [x] Confirmed no dependency, provider, process, page, route family, database, queue, framework, renderer behavior, publishing path, or unrelated feature was added.
+- [x] Re-ran the contradiction scan: active governing/runtime language consistently requires persisted readiness, while fixed turn counts and forced candidates remain prohibited.
+
+Result: the correction is limited to a ready-plan analysis gate, truthful empty-result presentation, and recoverable reset of the affected ignored local project.
+
 ## 2026-07-28 — Duration-agnostic Gemini correction planning candidate
 
 Status: DA-A through DA-G pass deterministic gates. The refreshed owner-authorized DA-H run produced a reviewable 65.28-second voice/text preview with complete measured speech/explicit-silence coverage. Internal acceptance passes; owner visual/audio review and explicit approval remain pending. The feature candidate is not merged.

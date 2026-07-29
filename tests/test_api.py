@@ -40,6 +40,34 @@ def test_index_serves_the_local_page(settings) -> None:
     assert 'id="create-all-assisted"' not in response.text
     assert "These are raw excerpts from your upload." in response.text
 
+    with TestClient(app) as client:
+        script = client.get("/assets/app.js")
+
+    assert script.status_code == 200
+    assert "Finish planning to analyze" in script.text
+    assert "Gemini did not find a complete moment to suggest" in script.text
+    assert "Resolve with Gemini" in script.text
+    assert "editorial/narration/resolve-failure" in script.text
+
+
+def test_analyze_rejects_a_planning_interview_that_is_not_ready(settings) -> None:
+    store = ProjectStore(settings)
+    project_id, _ = store.create_project_directory(id_factory=lambda: "abcdef123456")
+    original = project_state(project_id)
+    store.save(original)
+    app = create_app(settings=settings, store=store, startup_validator=lambda _settings: None)
+
+    with TestClient(app) as client:
+        response = client.post(f"/api/projects/{project_id}/analyze")
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == (
+        "Finish the planning conversation before analyzing the source video."
+    )
+    project = store.load(project_id)
+    assert project.active_operation is None
+    assert project.completed_stages == original.completed_stages
+
 
 def test_project_home_lists_safe_local_summaries(settings) -> None:
     store = ProjectStore(settings)

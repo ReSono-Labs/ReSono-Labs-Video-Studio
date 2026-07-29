@@ -50,6 +50,7 @@ from resono_clipper.narration import (
     TTSResult,
     _canonicalize_timed_evidence,
     _bounded_narration_transcript_lines,
+    _load_failed_narration_resolution,
     _provider_failure_message,
     _recover_timed_tts,
     _reconcile_measured_speech_tails,
@@ -354,9 +355,10 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
             invalid = initial.model_copy(update={"beats": [first, *initial.beats[1:]]})
             return NarrationPlanResult(plan=with_sections(invalid, manifest), interaction_id="first-turn")
 
-        def correct(self, previous_interaction_id, prompt):
+        def correct(self, previous_interaction_id, prompt, video_requests=()):
             captured["previous_interaction_id"] = previous_interaction_id
             captured["correction_prompt"] = prompt
+            captured["correction_video_requests"] = video_requests
             manifest = captured["manifest"]
             return NarrationCorrectionResult(
                 plan=with_sections(_plan(), manifest),
@@ -414,8 +416,10 @@ def test_narration_self_correction_uses_active_session_and_saves_the_lesson(sett
 
     assert completed.status is ProjectStatus.REVIEW and completed.error is None
     assert captured["previous_interaction_id"] == ""
-    assert "Local gate failure:" in captured["correction_prompt"]
+    assert "Exact local gate failure:" in captured["correction_prompt"]
     assert "Rejected structured plan:" in captured["correction_prompt"]
+    assert "The complete original task" in captured["correction_prompt"]
+    assert captured["correction_video_requests"]
     assert history is not None
     draft = history.versions[-1].narration_drafts[-1]
     assert draft.artifacts.correction_record_path is not None
@@ -1079,6 +1083,64 @@ def test_gemini_director_can_self_correct_without_remote_interaction_state() -> 
     assert result.plan.script == _plan().script
 
 
+def test_gemini_director_correction_attaches_and_deletes_bounded_video(tmp_path: Path) -> None:
+    proxy = tmp_path / "failed-plan-context.mp4"
+    proxy.write_bytes(b"video")
+    deleted: list[str] = []
+    captured: dict[str, object] = {}
+    request = NarrationVideoWindowRequest(
+        window=ContextWindow(
+            id="context-window-0001-of-0001",
+            index=1,
+            count=1,
+            kind="narration",
+            source_start=10,
+            source_end=50,
+        ),
+        proxy_path=proxy,
+        source_sha256="a" * 64,
+        version_id="clip-01-v1",
+        candidate_source_start=10,
+    )
+
+    class Files:
+        def upload(self, *, file):
+            assert file == proxy
+            return SimpleNamespace(
+                name="files/correction-context",
+                uri="gemini://correction-context",
+                mime_type="video/mp4",
+                state="ACTIVE",
+            )
+
+        def delete(self, *, name):
+            deleted.append(name)
+
+    class Interactions:
+        def create(self, **options):
+            captured["options"] = options
+            payload = {
+                "failure_explanation": "The rejected caption paraphrased the spoken phrase instead of copying it exactly.",
+                "reusable_prompt_instruction": "Copy every phrase caption verbatim from the matching spoken text.",
+                "plan": _candidate_relative_plan().model_dump(mode="json"),
+            }
+            return SimpleNamespace(id="resolution-turn", output_text=json.dumps(payload), usage=None)
+
+    director = GeminiFileNarrationDirector(
+        "test-key",
+        "gemini-director-test",
+        client_factory=lambda **_kwargs: SimpleNamespace(files=Files(), interactions=Interactions()),
+    )
+    result = director.correct("", "Resolve the exact saved failure.", (request,))
+
+    options = captured["options"]
+    assert [part["type"] for part in options["input"]] == ["video", "text"]
+    assert options["input"][0]["uri"] == "gemini://correction-context"
+    assert options["input"][1]["text"] == "Resolve the exact saved failure."
+    assert deleted == ["files/correction-context"]
+    assert result.interaction_id == "resolution-turn"
+
+
 def test_gemini_director_plans_and_verifies_against_the_actual_bounded_video(tmp_path: Path) -> None:
     proxy = tmp_path / "bounded.mp4"
     proxy.write_bytes(b"video")
@@ -1481,6 +1543,38 @@ def test_timing_measurements_are_persisted_in_correction_record(tmp_path: Path) 
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["schema_version"] == 2
     assert saved["attempts"][0]["timing_measurements"] == [measurement]
+
+
+def test_failed_resolution_restores_the_latest_complete_plan_and_audit(tmp_path: Path) -> None:
+    path = tmp_path / "clip-01-v1-narration-1.json"
+    rejected = _candidate_relative_plan()
+    revised = rejected.model_copy(update={"rationale": "The complete revised plan preserves valid choices."})
+    attempts = [
+        {
+            "plan_attempt": 1,
+            "local_gate_failure": "The first plan failed the exact caption gate.",
+            "rejected_plan": rejected.model_dump(mode="json"),
+            "revised_plan": revised.model_dump(mode="json"),
+        }
+    ]
+    _write_narration_correction_record(
+        path,
+        "narration-1",
+        "Complete saved brief and direction.",
+        attempts,
+        outcome="correction_limit_reached",
+        grounding_audit=[{"window_id": "context-window-0001-of-0001"}],
+    )
+
+    result, restored_attempts, grounding, initial_prompt = _load_failed_narration_resolution(
+        path,
+        "narration-1",
+    )
+
+    assert result.plan.rationale == revised.rationale
+    assert restored_attempts == attempts
+    assert grounding == [{"window_id": "context-window-0001-of-0001"}]
+    assert initial_prompt == "Complete saved brief and direction."
 
 
 def test_gemini_tts_decodes_audio_and_rejects_an_empty_provider_result() -> None:

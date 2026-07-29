@@ -47,6 +47,10 @@ Local source video
 
 Gemini is the semantic and visual-content selector. It receives the current source proxy, the current transcript when speech exists (otherwise an explicit visual-only instruction), and the current user request. Its coarse timestamps, reasons, and score dimensions are different for each video. Local code provides validation and editorial safety; it does not substitute a fixed selection algorithm.
 
+Failed narration plans are durable local revision inputs. A clip-specific `Review & export` resolution request reuses the saved voice/delivery and creative direction, reconstructs the original narration prompt, attaches the same bounded source-video windows, includes the rejected complete plan plus exact deterministic failure/measurements, and requests a complete replacement plan. The result passes the same local timeline, evidence, caption, measured-audio, and direct-video gates as an initial draft. Temporary Gemini files are deleted after success or failure; provider interruption preserves the local failed state for another explicit resolution request.
+
+Failed-draft resolution writes its current milestone to the existing `ProjectState.active_operation`: resolving with Gemini, validating the replacement, generating narration, and rendering the local review preview. The browser displays that durable value and the heartbeat is maintained by the existing one-process operation mechanism. Terminal success or failure clears the active operation after the queue item is updated.
+
 ## Required Runtime
 
 - Linux
@@ -272,7 +276,7 @@ Every planning prompt states that this is a local short-video application and th
 
 Planning research is user-controlled. When the user supplies or explicitly asks to inspect a public URL, the planning call may attach `url_context`; when the user explicitly enables current-web research, it may attach `google_search`. Both tools may be combined for that turn. The application extracts returned URL citations/search metadata into the local interview record with request date and displays them near the resulting plan. No external page is treated as source-video evidence, and no research tool is attached merely because a project exists.
 
-The strategy brief records the outcome family, audience, intended destinations, viewer learning/feeling/action, supported facts, tone, constraints, and recommended structure/duration guidance. All fields are optional while the interview is in progress. The user may continue with the best currently saved brief; readiness is advice, not a gate.
+The strategy brief records the outcome family, audience, intended destinations, viewer learning/feeling/action, supported facts, tone, constraints, and recommended structure/duration guidance. All fields are optional while the interview is in progress. The first source analysis is allowed only when the persisted interview has `ready: true`; the browser disables its action before then and `POST /analyze` independently rejects a bypass attempt. Readiness has no fixed turn count or required answer format, and uncertainty remains valid input.
 
 `Assisted` is the default presentation mode. `Advanced` reveals existing precise controls but adds no route, model authority, renderer action, or quality bypass. Gemini may return a suggestion to enable it; only the user's explicit mode-change request persists that choice.
 
@@ -329,7 +333,7 @@ All routes are under one FastAPI application.
 | `GET` | `/api/projects` | Return safe, small local project summaries for the project home only; no search, filtering, mutation, or cross-project analytics |
 | `POST` | `/api/projects` | Accept one multipart video, validate it, copy it to a new project, return project JSON |
 | `GET` | `/api/projects/{id}` | Return current project JSON for polling and resume |
-| `POST` | `/api/projects/{id}/analyze` | Start the one allowed analysis job |
+| `POST` | `/api/projects/{id}/analyze` | Start the one allowed analysis job only after the persisted planning interview is ready |
 | `PATCH` | `/api/projects/{id}/candidates/{candidate_id}` | Change decision and/or bounded start/end values |
 | `POST` | `/api/projects/{id}/render` | Render only candidates whose decision is `keep` |
 | `POST` | `/api/projects/{id}/retry` | Retry the failed current stage without discarding completed stages |
@@ -347,7 +351,7 @@ The following routes are planned only for Phases 7–10. They remain part of the
 | `PATCH` | `/api/projects/{id}/editorial/versions/{version_id}` | Record human approval, rejection, or return-to-review; never alters parent version |
 | `POST` | `/api/projects/{id}/editorial/versions/{version_id}/social-package` | Explicit user-triggered post-draft/research job after approval |
 
-Long operations execute in one application-managed background thread. A process-wide lock permits only one analysis or render operation. A conflicting request returns HTTP 409 with a useful message. `POST /analyze` owns the lock once and calls the existing transcription, selection, boundary, framing, and preview services in order, skipping valid completed stages. A user-started multi-clip draft endpoint likewise owns the lock once and processes its durable queue sequentially.
+Long operations execute in one application-managed background thread. A process-wide lock permits only one analysis or render operation. A conflicting request returns HTTP 409 with a useful message. Before acquiring that lock, `POST /analyze` loads the local interview and rejects the request unless its persisted readiness flag is true. Once allowed, it owns the lock and calls the existing transcription, selection, boundary, framing, and preview services in order, skipping valid completed stages. A user-started multi-clip draft endpoint likewise owns the lock once and processes its durable queue sequentially.
 
 Do not add WebSockets. The UI polls `GET /api/projects/{id}` every two seconds while work is active. A transient polling error changes the displayed connection state and retries with bounded backoff; it does not stop polling permanently or start another operation.
 

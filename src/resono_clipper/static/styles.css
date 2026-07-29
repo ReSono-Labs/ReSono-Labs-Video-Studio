@@ -161,6 +161,7 @@ details[open] > summary { margin-bottom: 12px; }
 .result-card { background: rgba(255,255,255,.025); border: 1px solid var(--line); border-radius: 12px; display: grid; gap: 9px; padding: 14px; }
 .result-card h4, .result-card p { margin: 0; }
 .result-card button { justify-self: start; }
+.result-card .resolve-failure-action { justify-self: stretch; margin-top: 4px; width: 100%; }
 .assisted-mode .advanced-only { display: none !important; }
 .preview-panel, .direction-panel { min-width: 0; }
 .original-reference { margin-top: 16px; }

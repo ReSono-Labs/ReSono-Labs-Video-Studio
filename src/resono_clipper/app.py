@@ -211,6 +211,17 @@ def create_app(
     def start_transcription(project_id: str) -> ProjectState:
         """Run the next available local analysis stage in the one background thread."""
 
+        try:
+            interview = resolved_interview_service.load(project_id)
+        except InterviewError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from error
+        except (ProjectNotFoundError, ProjectStateError) as error:
+            raise HTTPException(status_code=404, detail="Project was not found.") from error
+        if not interview.ready:
+            raise HTTPException(
+                status_code=409,
+                detail="Finish the planning conversation before analyzing the source video.",
+            )
         return _begin_analysis_operation(
             project_id,
             resolved_store,
@@ -544,6 +555,23 @@ def create_app(
         return _begin_draft_queue_operation(
             project_id,
             request,
+            resolved_store,
+            resolved_editorial_service,
+            resolved_narration_service,
+            operation_lock,
+        )
+
+    @app.post(
+        "/api/projects/{project_id}/candidates/{candidate_id}/editorial/narration/resolve-failure",
+        response_model=ProjectState,
+        status_code=202,
+    )
+    def resolve_failed_narration_draft(project_id: str, candidate_id: str) -> ProjectState:
+        """Resolve a saved failed plan from Review & export without returning to setup."""
+
+        return _begin_failed_narration_resolution(
+            project_id,
+            candidate_id,
             resolved_store,
             resolved_editorial_service,
             resolved_narration_service,
@@ -1196,6 +1224,140 @@ def _begin_narration_operation(
         name=f"resono-narration-{project_id}-{candidate_id}",
     ).start()
     return project
+
+
+def _begin_failed_narration_resolution(
+    project_id: str,
+    candidate_id: str,
+    store: ProjectStore,
+    editorial_service: EditorialLedgerService,
+    service: NarrationService,
+    operation_lock: Lock,
+) -> ProjectState:
+    if not operation_lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Another local operation is already running. Wait for it to finish.")
+    try:
+        project = store.load(project_id)
+        queue = project.draft_queue
+        item = (
+            next((entry for entry in queue.items if entry.candidate_id == candidate_id), None)
+            if queue is not None
+            else None
+        )
+        if item is None or item.status is not DraftQueueItemStatus.FAILED:
+            raise HTTPException(status_code=400, detail="This clip does not have a failed draft to resolve.")
+        context = editorial_service.creative_direction_context(project_id, candidate_id)
+        direction = context["direction"]
+        if not getattr(direction, "narration_enabled", True):
+            raise HTTPException(status_code=400, detail="The saved failed draft does not have narration enabled.")
+        request = NarrationRequest(
+            voice=queue.voice,
+            delivery_style=queue.delivery_style,
+            use_current_research=getattr(direction, "use_current_research", False),
+            audience=getattr(direction, "audience", ""),
+            extra_direction=getattr(direction, "narration_direction", ""),
+            text_direction=(
+                getattr(direction, "text_direction", "")
+                if getattr(direction, "text_enabled", True)
+                else "Do not add an on-screen text treatment for this draft."
+            ),
+        )
+        project, should_run = service.begin(project_id, candidate_id, request)
+        if not should_run:
+            operation_lock.release()
+            return project
+        operation_id = secrets.token_hex(6)
+        project.active_operation = ActiveOperation(
+            id=operation_id,
+            kind=OperationKind.DRAFTS,
+            stage=Stage.NARRATION,
+            milestone="Preparing the saved failed draft for resolution",
+            candidate_id=candidate_id,
+        )
+        queue = project.draft_queue
+        if queue is not None:
+            stored_item = next(entry for entry in queue.items if entry.candidate_id == candidate_id)
+            stored_item.status = DraftQueueItemStatus.CREATING
+            stored_item.error = None
+            queue.updated_at = utc_now()
+            store.save(project)
+    except HTTPException:
+        operation_lock.release()
+        raise
+    except (EditorialError, NarrationError, ProjectNotFoundError, ProjectStateError) as error:
+        operation_lock.release()
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    Thread(
+        target=_run_failed_narration_resolution,
+        args=(project_id, candidate_id, operation_id, request, service, store, operation_lock),
+        daemon=True,
+        name=f"resono-narration-resolution-{project_id}-{candidate_id}",
+    ).start()
+    return project
+
+
+def _run_failed_narration_resolution(
+    project_id: str,
+    candidate_id: str,
+    operation_id: str,
+    request: NarrationRequest,
+    service: NarrationService,
+    store: ProjectStore,
+    operation_lock: Lock,
+) -> None:
+    heartbeat_stop = Event()
+    Thread(
+        target=_run_operation_heartbeat,
+        args=(project_id, operation_id, store, heartbeat_stop),
+        daemon=True,
+        name=f"resono-narration-resolution-heartbeat-{project_id}",
+    ).start()
+    try:
+        result = service.run_started(
+            project_id,
+            candidate_id,
+            request,
+            resolve_failed_plan=True,
+            progress=lambda milestone: _update_narration_resolution_operation(
+                store,
+                project_id,
+                operation_id,
+                milestone,
+            ),
+        )
+        project = store.load(project_id)
+        queue = project.draft_queue
+        if queue is not None:
+            item = next((entry for entry in queue.items if entry.candidate_id == candidate_id), None)
+            if item is not None:
+                item.status = (
+                    DraftQueueItemStatus.FAILED
+                    if result.last_error_candidate_id == candidate_id and result.error
+                    else DraftQueueItemStatus.DRAFT_READY
+                )
+                item.error = result.error if item.status is DraftQueueItemStatus.FAILED else None
+                queue.updated_at = utc_now()
+        if project.active_operation is not None and project.active_operation.id == operation_id:
+            project.active_operation = None
+        store.save(project)
+    finally:
+        heartbeat_stop.set()
+        operation_lock.release()
+
+
+def _update_narration_resolution_operation(
+    store: ProjectStore,
+    project_id: str,
+    operation_id: str,
+    milestone: str,
+) -> None:
+    project = store.load(project_id)
+    if project.active_operation is None or project.active_operation.id != operation_id:
+        return
+    project.active_operation.milestone = milestone
+    project.active_operation.heartbeat_at = utc_now()
+    project.active_operation.current_unit = milestone
+    store.save(project)
 
 
 def _run_narration_operation(

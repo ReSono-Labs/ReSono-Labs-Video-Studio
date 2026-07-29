@@ -269,7 +269,9 @@ async function createProject() {
 }
 
 function displayProject(project, message = "") {
+  const projectChanged = currentProject?.id !== project.id;
   currentProject = project;
+  if (projectChanged) interviewDocument = null;
   homeView.classList.add("hidden");
   workspace.classList.remove("hidden");
   projectName.textContent = project.source.original_name;
@@ -325,15 +327,24 @@ function renderAnalysis() {
   const previewReady = currentProject.completed_stages.includes("preview");
   const transcriptionReady = currentProject.completed_stages.includes("transcription");
   const working = isWorking(currentProject);
+  const planReady = interviewDocument?.ready === true;
   analysisButton.classList.toggle("hidden", previewReady);
   openSourceMoments.classList.toggle("hidden", !previewReady);
-  analysisButton.disabled = working;
-  analysisButton.textContent = working ? "Analyzing source video…" : "Analyze source video";
+  analysisButton.disabled = working || !planReady;
+  analysisButton.textContent = working
+    ? "Analyzing source video…"
+    : planReady
+      ? "Analyze source video"
+      : "Finish planning to analyze";
   analysisExplainer.textContent = transcriptionReady
     ? previewReady
       ? `This source was already analyzed into ${currentProject.candidates.length} suggested moment${currentProject.candidates.length === 1 ? "" : "s"}. Your updated plan is saved and will guide draft creation; it did not replace those source selections.`
-      : "Next, Gemini analyzes a reduced copy to find complete, useful moments. The original stays local."
-    : "One action checks speech locally, asks Gemini to find source-supported moments, corrects their boundaries, and renders review previews. The page opens Step 2 when they are ready.";
+      : planReady
+        ? "Next, Gemini analyzes a reduced copy to find complete, useful moments. The original stays local."
+        : "Answer the planning question first. Analysis becomes available as soon as the saved plan is ready."
+    : planReady
+      ? "One action checks speech locally, asks Gemini to find source-supported moments, corrects their boundaries, and renders review previews. The page opens Step 2 when they are ready."
+      : "Answer the planning question first. Analysis becomes available as soon as the saved plan is ready.";
 }
 
 analysisButton.addEventListener("click", async () => {
@@ -406,7 +417,33 @@ function renderWorkflowSteps({ previewReady, hasSelections, resultsAvailable }) 
 
 function renderReview() {
   const candidates = currentProject.candidates;
-  if (!candidates.length) return;
+  if (!candidates.length) {
+    reviewCounter.textContent = "No moments found";
+    previousClip.disabled = true;
+    nextClip.disabled = true;
+    reviewCard.replaceChildren();
+    reviewSummary.replaceChildren();
+    const title = document.createElement("h3");
+    title.className = "clip-title";
+    title.textContent = "Gemini did not find a complete moment to suggest";
+    const copy = document.createElement("p");
+    copy.className = "clip-reason";
+    copy.textContent = "The source was analyzed successfully, but it did not produce a usable source excerpt for the saved plan.";
+    reviewCard.append(title, copy);
+    for (const warning of currentProject.warnings || []) {
+      const detail = document.createElement("p");
+      detail.className = "field-help";
+      detail.textContent = warning;
+      reviewCard.append(detail);
+    }
+    const back = document.createElement("button");
+    back.type = "button";
+    back.className = "button-secondary";
+    back.textContent = "Return to plan";
+    back.addEventListener("click", () => goToView("plan"));
+    reviewSummary.append(back);
+    return;
+  }
   reviewIndex = Math.max(0, Math.min(reviewIndex, candidates.length - 1));
   const candidate = candidates[reviewIndex];
   reviewCounter.textContent = `Moment ${reviewIndex + 1} of ${candidates.length}`;
@@ -1150,6 +1187,25 @@ async function startNarrationRevision() {
   }
 }
 
+async function resolveFailedDraft(candidateId, button) {
+  if (!currentProject || currentProject.status === "rendering") return;
+  button.disabled = true;
+  button.textContent = "Resolving with Gemini…";
+  try {
+    const project = await requestJson(
+      `/api/projects/${encodeURIComponent(currentProject.id)}/candidates/${encodeURIComponent(candidateId)}/editorial/narration/resolve-failure`,
+      { method: "POST" },
+    );
+    displayProject(
+      project,
+      "Gemini is resolving the saved failure with the original brief, creative direction, rejected plan, exact issue, and fresh bounded video evidence.",
+    );
+  } catch (error) {
+    showStatus(error.message || "The failed draft could not be sent back to Gemini for resolution.", true);
+    renderProjectResults();
+  }
+}
+
 async function startEditorialResolution() {
   const candidate = currentPhaseTwoCandidate();
   const readyNotes = (currentHistory?.notes || []).filter((note) => note.ready);
@@ -1201,6 +1257,7 @@ async function loadInterview() {
   try {
     interviewDocument = await requestJson(`/api/projects/${encodeURIComponent(currentProject.id)}/interview`);
     renderInterview();
+    renderAnalysis();
   } catch (error) {
     showStatus(error.message || "The saved project plan could not be loaded.", true);
   }
@@ -1238,12 +1295,16 @@ function renderInterview() {
     ["Constraints", brief.constraints?.join("; ")],
   ].filter(([, value]) => value);
   const items = [...primaryItems, ...detailItems];
-  planStatus.textContent = items.length ? "Current plan saved locally" : "Planning is optional";
-  planStatus.className = `status-badge ${items.length ? "status-badge-success" : "status-badge-muted"}`;
+  planStatus.textContent = interviewDocument.ready
+    ? "Plan ready for analysis"
+    : items.length
+      ? "Planning in progress"
+      : "Planning required";
+  planStatus.className = `status-badge ${interviewDocument.ready ? "status-badge-success" : "status-badge-muted"}`;
   if (!items.length) {
     const empty = document.createElement("p");
     empty.className = "field-help";
-    empty.textContent = "Gemini will build this as you talk. You can analyze before it is complete.";
+    empty.textContent = "Gemini will build this as you talk. Analysis becomes available when the saved plan is ready.";
     strategyBrief.append(empty);
   } else {
     for (const item of primaryItems) strategyBrief.append(strategyItem(...item));
@@ -1291,6 +1352,7 @@ function renderInterview() {
     suggestion.addEventListener("click", () => void togglePresentationMode("advanced"));
     strategyBrief.append(suggestion);
   }
+  renderAnalysis();
 }
 
 function strategyItem(label, value) {
@@ -1402,7 +1464,15 @@ function renderProjectResults() {
         goToView("draft");
       });
       card.append(open);
-    } else if (["Draft failed", "Not created"].includes(label)) {
+    } else if (label === "Draft failed") {
+      const resolve = document.createElement("button");
+      resolve.type = "button";
+      resolve.className = "button-primary button-large resolve-failure-action";
+      resolve.disabled = currentProject.status === "rendering";
+      resolve.textContent = currentProject.status === "rendering" ? "Resolving with Gemini…" : "Resolve with Gemini";
+      resolve.addEventListener("click", () => void resolveFailedDraft(id, resolve));
+      card.append(resolve);
+    } else if (label === "Not created") {
       const setup = document.createElement("button");
       setup.type = "button";
       setup.className = "button-ghost button-small";
